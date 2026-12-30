@@ -2,8 +2,13 @@ import GlovebookCore
 import SwiftUI
 
 struct SettingsTrustView: View {
+    private struct PendingUnitChange: Equatable {
+        let vehicle: VehicleSnapshot
+        let preset: UnitPreset
+    }
+
     @Environment(AppViewModel.self) private var model
-    @State private var pendingPreset: UnitPreset?
+    @State private var pendingUnitChange: PendingUnitChange?
 
     var body: some View {
         @Bindable var model = model
@@ -36,16 +41,16 @@ struct SettingsTrustView: View {
         }
         .confirmationDialog(
             "Change units without converting?", isPresented: Binding(
-                get: { pendingPreset != nil }, set: { if !$0 { pendingPreset = nil } }
-            ), titleVisibility: .visible, presenting: pendingPreset
-        ) { preset in
-            Button("Change to \(preset.displayName)", role: .destructive) { apply(preset) }
+                get: { pendingUnitChange != nil }, set: { if !$0 { pendingUnitChange = nil } }
+            ), titleVisibility: .visible, presenting: pendingUnitChange
+        ) { change in
+            Button("Change to \(change.preset.displayName)", role: .destructive) { apply(change) }
             Button("Keep Current Units", role: .cancel) {}
-        } message: { preset in
-            let old = model.activePreset
+        } message: { change in
+            let old = change.vehicle.preset
             Text("""
                 Saved numbers stay the same and are not converted. For example, 100 \(old.distanceUnit.symbol) would read as \
-                100 \(preset.distanceUnit.symbol), and \(old.quantityUnit.symbol) as \(preset.quantityUnit.symbol).
+                100 \(change.preset.distanceUnit.symbol), and \(old.quantityUnit.symbol) as \(change.preset.quantityUnit.symbol).
                 """)
         }
     }
@@ -80,12 +85,13 @@ struct SettingsTrustView: View {
         guard let vehicle = model.activeVehicle, preset != vehicle.preset else { return }
         let changesMeaning = preset.distanceUnit != vehicle.preset.distanceUnit
             || preset.quantityUnit != vehicle.preset.quantityUnit
-        if changesMeaning && model.hasReadings(vehicle.recordID) { pendingPreset = preset } else { apply(preset) }
+        let change = PendingUnitChange(vehicle: vehicle, preset: preset)
+        if changesMeaning && model.hasReadings(vehicle.recordID) { pendingUnitChange = change } else { apply(change) }
     }
 
-    private func apply(_ preset: UnitPreset) {
-        guard let old = model.activeVehicle else { return }
-        Task { _ = await model.saveVehicle(old.with(preset: preset), expectedBaseUpdatedAt: old.updatedAt) }
+    private func apply(_ change: PendingUnitChange) {
+        pendingUnitChange = nil
+        Task { _ = await model.changeVehicleUnits(change.vehicle, to: change.preset) }
     }
 
     private func thresholdStepper(

@@ -252,6 +252,6 @@ struct OdometerSheet: View {
 
     private func save() {
         guard let value = reading.value else { return }
-        Task { if await model.updateOdometer(vehicle.recordID, reading: value, date: date ?? model.now) { dismiss() } }
+        Task { if await model.updateOdometer(vehicle, reading: value, date: date ?? model.now) { dismiss() } }
     }
 }

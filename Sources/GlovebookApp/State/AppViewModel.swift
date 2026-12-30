@@ -232,8 +232,8 @@ final class AppViewModel {
             do {
                 try await work(store)
             } catch DataTransferError.staleRecord(let id) {
-                // Show what is really saved before the notice asks the user to look again.
-                if let current = try? await store.loadSnapshot() {
+                // Show what is really saved before the notice asks the user to look again, without deleting waiting photos.
+                if let current = try? await store.loadSnapshot(pruneOrphans: false) {
                     self.apply(current)
                     self.syncReminders()
                 }
@@ -333,13 +333,18 @@ final class AppViewModel {
     }
 
     /// Saves a reading on its own, so distance reminders stay right without a made-up fill-up or service.
-    func updateOdometer(_ vehicleID: UUID, reading: Double, date: Date) async -> Bool {
-        guard let vehicle = vehicles.first(where: { $0.recordID == vehicleID }) else { return false }
-        return await change("Odometer Not Saved", done: "Odometer updated") {
+    func updateOdometer(_ vehicle: VehicleSnapshot, reading: Double, date: Date) async -> Bool {
+        await change("Odometer Not Saved", done: "Odometer updated") {
             try await $0.saveVehicle(
                 vehicle.with(odometerReading: reading, on: date), expectedBaseUpdatedAt: vehicle.updatedAt
             )
         }
+    }
+
+    /// Applies a confirmed unit change only if the same vehicle is still active, checking its opening version.
+    func changeVehicleUnits(_ vehicle: VehicleSnapshot, to preset: UnitPreset) async -> Bool {
+        guard activeVehicle?.recordID == vehicle.recordID else { return false }
+        return await saveVehicle(vehicle.with(preset: preset), expectedBaseUpdatedAt: vehicle.updatedAt)
     }
 
     func binderExported() {

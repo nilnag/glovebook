@@ -368,17 +368,25 @@ extension ModelContext {
         }
     }
 
+    /// Global winning copy per `recordID`. Filter only after calling this, so a stale copy cannot shadow a newer one.
+    func newest<Record: SnapshotRecord>(_ type: Record.Type) throws -> [Record.Snapshot] {
+        newest(from: try fetchAll(type))
+    }
+
+    /// Global winning copy for one `recordID`. Filtering by `recordID` first is safe because winners are keyed by it.
+    func newest<Record: SnapshotRecord>(_ type: Record.Type, id: UUID) throws -> Record.Snapshot? {
+        newest(from: try fetchAll(type).filter { $0.recordID == id }).first
+    }
+
     /// Copies with the same time are compared by content, so every device picks the same one.
-    func newest<Record: SnapshotRecord>(
-        _ type: Record.Type, where matches: (Record) -> Bool = { _ in true }
-    ) throws -> [Record.Snapshot] {
+    private func newest<Record: SnapshotRecord>(from records: [Record]) -> [Record.Snapshot] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         func content(_ snapshot: Record.Snapshot) -> String {
             (try? encoder.encode(snapshot)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         }
         var best: [UUID: Record.Snapshot] = [:]
-        for snapshot in try fetchAll(type).filter(matches).map({ $0.toSnapshot() }) {
+        for snapshot in records.map({ $0.toSnapshot() }) {
             if let current = best[snapshot.recordID] {
                 let isNewer = snapshot.updatedAt == current.updatedAt
                     ? content(snapshot) > content(current) : snapshot.updatedAt > current.updatedAt
@@ -396,7 +404,7 @@ extension ModelContext {
     func checkVersion<Record: SnapshotRecord>(
         of edit: Record.Snapshot, as type: Record.Type, expected: Date?
     ) throws -> (edit: Record.Snapshot, saved: Record.Snapshot?) {
-        let saved = try newest(type) { $0.recordID == edit.recordID }.first
+        let saved = try newest(type, id: edit.recordID)
         guard let expected else {
             if let saved, edit.updatedAt < saved.updatedAt { throw DataTransferError.staleRecord(edit.recordID) }
             return (edit, saved)

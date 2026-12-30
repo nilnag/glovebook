@@ -136,7 +136,7 @@ extension DataTransferActor {
         let vehicles = try modelContext.newest(VehicleRecord.self)
         let ids = Set(vehicles.map(\.recordID))
         func owned<Record: VehicleOwnedRecord>(_ type: Record.Type) throws -> [Record.Snapshot] {
-            try modelContext.newest(type) { ids.contains($0.vehicleID) }
+            try modelContext.newest(type).filter { ids.contains($0.vehicleID) }
         }
         return BackupPayload(
             vehicles: vehicles.sorted { ($0.name, $0.recordID.uuidString) < ($1.name, $1.recordID.uuidString) },
@@ -151,7 +151,7 @@ extension DataTransferActor {
     }
 
     func vehicle(_ id: UUID) throws -> VehicleSnapshot {
-        guard let vehicle = try modelContext.newest(VehicleRecord.self, where: { $0.recordID == id }).first else {
+        guard let vehicle = try modelContext.newest(VehicleRecord.self, id: id) else {
             throw DataTransferError.vehicleNotFound(id)
         }
         return vehicle
@@ -206,8 +206,8 @@ extension DataTransferActor {
 
     /// The saved entry right after `entry`, with only its lower reading approved.
     private func approvedNeighbor(_ target: RollbackApprovalTarget, after entry: FuelEntrySnapshot) throws -> FuelEntrySnapshot {
-        let others = try modelContext.newest(FuelEntryRecord.self) { $0.vehicleID == entry.vehicleID }
-            .filter { $0.recordID != entry.recordID }
+        let others = try modelContext.newest(FuelEntryRecord.self)
+            .filter { $0.vehicleID == entry.vehicleID && $0.recordID != entry.recordID }
         // The first of the later entries is the one right after this one.
         guard let next = others.filter({ FuelEntrySnapshot.isBefore(entry, $0) }).min(by: FuelEntrySnapshot.isBefore),
               next.recordID == target.recordID, next.updatedAt == target.expectedUpdatedAt, next.odometer < entry.odometer

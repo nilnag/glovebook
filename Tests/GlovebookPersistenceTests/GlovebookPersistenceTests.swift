@@ -312,6 +312,81 @@ final class GlovebookPersistenceTests: XCTestCase {
         }
     }
 
+    func testApprovingTheNextEntryRefusesADuplicateOwnedByAnotherVehicle() async throws {
+        let photo = try cleanPhoto(), theirsPhoto = try cleanPhoto(width: 60), day = 86_400.0
+        let schema = Schema([VehicleRecord.self, FuelEntryRecord.self, ServiceEntryRecord.self, MaintenanceRuleRecord.self])
+        for preset in [UnitPreset.usMPG, .bevMiles] {
+            let folder = receipts.appendingPathComponent("cross-\(preset.rawValue)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(
+                preset.rawValue, schema: schema, url: root.appendingPathComponent("\(preset.rawValue).store"),
+                cloudKitDatabase: .none
+            )])
+            let store = Store(container: container, actor: DataTransferActor(modelContainer: container, receiptsDirectory: folder))
+            let otherID = UUID(), nextID = UUID()
+            let other = VehicleSnapshot(recordID: otherID, name: "Other", isBEV: preset.isBEV, unitPresetRaw: preset.rawValue, updatedAt: t)
+            try await store.actor.saveVehicle(vehicle(preset: preset))
+            try await store.actor.saveVehicle(other)
+            try await store.actor.saveFuelEntry(fuel(odometer: 1_000))
+            try await store.actor.saveFuelEntry(fuel(id: nextID, odometer: 100, date: t + 2 * day, notes: "original"))
+            try await store.actor.saveFuelEntry(fuel(id: UUID(), odometer: 300, date: t + 3 * day))
+            let seen = RollbackApprovalTarget(recordID: nextID, expectedUpdatedAt: t)
+
+            try ReceiptFileStore.saveReceipt(jpegData: theirsPhoto, filename: "theirs.jpg", in: folder)
+            let newer = FuelEntrySnapshot(
+                recordID: nextID, vehicleID: otherID, date: t + 2 * day, odometer: 100, quantity: 12, totalCost: 52,
+                notes: "new duplicate", receiptFilename: "theirs.jpg", createdAt: t, updatedAt: t + 60
+            )
+            let writer = ModelContext(container)
+            writer.insert(FuelEntryRecord(snapshot: newer))
+            try writer.save()
+
+            await assertThrows(DataTransferError.staleRecord(nextID)) {
+                try await store.actor.saveFuelEntry(
+                    fuel(id: UUID(), odometer: 4_000, date: t + day), approveFollowing: seen, newReceiptRawData: photo
+                )
+            }
+            let snap = try await store.actor.loadSnapshot(pruneOrphans: false)
+            XCTAssertFalse(snap.fuelEntries.contains { $0.odometer == 4_000 }, "\(preset)")
+            let copies = try ModelContext(container).fetchAll(FuelEntryRecord.self).filter { $0.recordID == nextID }
+            XCTAssertEqual(copies.count, 2, "\(preset)")
+            let copyB = try XCTUnwrap(copies.first { $0.vehicleID == otherID })
+            let copyA = try XCTUnwrap(copies.first { $0.vehicleID == vehicleID })
+            XCTAssertEqual(copyB.toSnapshot(), newer, "\(preset)")
+            XCTAssertEqual(copyA.notes, "original", "\(preset)")
+            XCTAssertEqual(try store.files(), ["theirs.jpg"], "\(preset)")
+            let loadedBytes = try await store.actor.loadReceiptImageData(filename: "theirs.jpg")
+            XCTAssertEqual(loadedBytes, theirsPhoto, "\(preset)")
+
+            // A newer duplicate whose vehicle has not synced yet must hide the older copy on Vehicle A.
+            let unsynced = newer.with(updatedAt: t + 120)
+            let unsyncedRecord = FuelEntryRecord(snapshot: FuelEntrySnapshot(
+                recordID: nextID, vehicleID: UUID(), date: unsynced.date, odometer: unsynced.odometer,
+                quantity: unsynced.quantity, totalCost: unsynced.totalCost, notes: "unsynced",
+                receiptFilename: unsynced.receiptFilename, createdAt: unsynced.createdAt, updatedAt: unsynced.updatedAt
+            ))
+            writer.insert(unsyncedRecord)
+            try writer.save()
+            let afterUnsynced = try await store.actor.loadSnapshot(pruneOrphans: false)
+            XCTAssertFalse(afterUnsynced.fuelEntries.contains { $0.recordID == nextID }, "\(preset)")
+        }
+    }
+
+    func testLoadSnapshotWithoutPruningKeepsUnreferencedPhotos() async throws {
+        let store = try makeStore(), photo = try cleanPhoto()
+        try await store.actor.saveVehicle(vehicle())
+        try ReceiptFileStore.saveReceipt(jpegData: photo, filename: "waiting.jpg", in: store.folder)
+
+        let kept = try await store.actor.loadSnapshot(pruneOrphans: false)
+        XCTAssertEqual(kept.orphanReceiptsPruned, 0)
+        XCTAssertEqual(try store.files(), ["waiting.jpg"])
+        XCTAssertEqual(try store.bytes("waiting.jpg"), photo)
+
+        let pruned = try await store.actor.loadSnapshot(pruneOrphans: true)
+        XCTAssertEqual(pruned.orphanReceiptsPruned, 1)
+        XCTAssertEqual(try store.files(), [])
+    }
+
     func testApprovalIsRefusedWhenTheNextEntryIsNoLongerNextOrLower() async throws {
         let photo = try cleanPhoto(), day = 86_400.0, nextID = UUID()
         let backdated = fuel(id: UUID(), odometer: 4_000, date: t + day)
