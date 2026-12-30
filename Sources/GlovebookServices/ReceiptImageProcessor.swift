@@ -49,11 +49,7 @@ public enum ReceiptImageProcessor: Sendable {
     public static func sanitizeAndCompress(
         _ rawData: Data, maxLongEdge: Int = defaultMaxLongEdge, targetMaxBytes: Int = defaultTargetMaxBytes
     ) throws -> ProcessedReceipt {
-        guard !rawData.isEmpty else { throw ReceiptImageError.emptyInput }
-        guard rawData.count <= maximumInputBytes else {
-            throw ReceiptImageError.inputTooLarge(bytes: rawData.count, maximum: maximumInputBytes)
-        }
-
+        try checkSize(of: rawData, maximum: maximumInputBytes)
         let decoded = try decode(rawData, maxLongEdge: max(1, maxLongEdge))
         var longEdge = max(decoded.width, decoded.height)
         while true {
@@ -68,9 +64,37 @@ public enum ReceiptImageProcessor: Sendable {
         }
     }
 
+    /// Makes an upright image for the screen, with the same size limits as `sanitizeAndCompress`.
+    public static func decodePreviewImage(_ data: Data, maxLongEdge: Int = 900) throws -> CGImage {
+        try checkSize(of: data, maximum: maximumInputBytes)
+        return try decode(data, maxLongEdge: max(1, maxLongEdge))
+    }
+
+    /// For photos from a backup. Returns a clean JPEG byte for byte, and cleans any other readable image.
+    /// Throws if the data is damaged, is not an image, or is too large for a backup to hold.
+    public static func preparedForStorage(_ data: Data) throws -> Data {
+        try checkSize(of: data, maximum: BackupDirectoryStore.maximumFileBytes)
+        guard isJPEG(data), !containsSensitiveMetadata(data),
+              let source = CGImageSourceCreateWithData(data as CFData, noCacheOptions),
+              CGImageSourceGetCount(source) == 1
+        else { return try sanitizeAndCompress(data).jpegData }
+        _ = try decode(data, maxLongEdge: minimumLongEdge)
+        return data
+    }
+
+    private static func checkSize(of data: Data, maximum: Int) throws {
+        guard !data.isEmpty else { throw ReceiptImageError.emptyInput }
+        guard data.count <= maximum else {
+            throw ReceiptImageError.inputTooLarge(bytes: data.count, maximum: maximum)
+        }
+    }
+
     /// Says whether an image holds anything beyond the technical values needed to display it.
     /// Unreadable data counts as sensitive, because it cannot be shown to be clean.
     public static func containsSensitiveMetadata(_ imageData: Data) -> Bool {
+        // ImageIO does not report comments or extra bytes, so look for them in the file itself.
+        if isJPEG(imageData), !isCleanJPEG(imageData) { return true }
+        if isGIF(imageData), !isCleanGIF(imageData) { return true }
         guard let source = CGImageSourceCreateWithData(imageData as CFData, noCacheOptions) else { return true }
         let count = CGImageSourceGetCount(source)
         guard count > 0 else { return true }
@@ -85,12 +109,7 @@ public enum ReceiptImageProcessor: Sendable {
                 return true
             }
         }
-        if dictionaries.contains(where: hasSensitiveProperty) { return true }
-
-        // ImageIO does not report JPEG comments, so look for them in the file itself.
-        guard isJPEG(imageData) else { return false }
-        guard let segments = jpegHeaderSegments(imageData) else { return true }
-        return segments.contains { $0.marker == JPEGMarker.comment }
+        return dictionaries.contains(where: hasSensitiveProperty)
     }
 
     // MARK: Decode and draw
@@ -226,8 +245,7 @@ public enum ReceiptImageProcessor: Sendable {
         static let startOfImage: UInt8 = 0xD8
         static let endOfImage: UInt8 = 0xD9
         static let startOfScan: UInt8 = 0xDA
-        static let comment: UInt8 = 0xFE
-        static let applicationData: ClosedRange<UInt8> = 0xE0...0xEF
+        static let restart: ClosedRange<UInt8> = 0xD0...0xD7
     }
 
     private struct JPEGSegment {
@@ -261,6 +279,44 @@ public enum ReceiptImageProcessor: Sendable {
         return nil
     }
 
+    /// Walks the whole file, because private data can also sit between scans or after the end of the image.
+    private static func isCleanJPEG(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var position = 2
+            while position + 1 < bytes.count {
+                guard bytes[position] == 0xFF else { return false }
+                let marker = bytes[position + 1]
+                if marker == 0xFF { // Padding before a marker.
+                    position += 1
+                    continue
+                }
+                if marker == JPEGMarker.endOfImage { return position + 2 == bytes.count }
+                guard position + 3 < bytes.count else { return false }
+                let end = position + 2 + (Int(bytes[position + 2]) << 8 | Int(bytes[position + 3]))
+                guard end >= position + 4, end <= bytes.count,
+                      isNeededForDisplay(marker, body: bytes[(position + 4)..<end]) else { return false }
+                position = marker == JPEGMarker.startOfScan ? endOfPixels(in: bytes, from: end) : end
+            }
+            return false
+        }
+    }
+
+    /// Finds the marker after compressed pixels. There, `FF 00` stands for a plain `FF` byte.
+    private static func endOfPixels(in bytes: UnsafeRawBufferPointer, from start: Int) -> Int {
+        var position = start
+        while position + 1 < bytes.count {
+            let next = bytes[position + 1]
+            if bytes[position] != 0xFF || next == 0xFF {
+                position += 1
+            } else if next == 0 || JPEGMarker.restart.contains(next) {
+                position += 2
+            } else {
+                return position
+            }
+        }
+        return bytes.count
+    }
+
     /// ImageIO fills the missing part of a cut-off JPEG with gray instead of failing, so look for the end marker.
     private static func isCutOffJPEG(_ data: Data) -> Bool {
         guard let segments = jpegHeaderSegments(data) else { return false }
@@ -273,20 +329,60 @@ public enum ReceiptImageProcessor: Sendable {
     private static func strippingMetadataSegments(from jpeg: Data) -> Data? {
         guard let segments = jpegHeaderSegments(jpeg) else { return nil }
         var result = Data(jpeg.prefix(2))
-        for segment in segments where isNeededForDisplay(segment, in: jpeg) { result.append(jpeg[segment.range]) }
+        for segment in segments {
+            let body = jpeg[(segment.range.lowerBound + 4)..<segment.range.upperBound]
+            if isNeededForDisplay(segment.marker, body: body) { result.append(jpeg[segment.range]) }
+        }
         result.append(jpeg[(segments.last?.range.upperBound ?? jpeg.startIndex + 2)...])
         return result
     }
 
-    private static func isNeededForDisplay(_ segment: JPEGSegment, in data: Data) -> Bool {
-        if segment.marker == JPEGMarker.comment { return false }
-        guard JPEGMarker.applicationData.contains(segment.marker) else { return true }
-        let body = data[(segment.range.lowerBound + 4)..<segment.range.upperBound]
-        switch segment.marker {
-        case 0xE0: return body.starts(with: Data("JFIF\0".utf8))
-        case 0xE2: return body.starts(with: Data("ICC_PROFILE\0".utf8))
-        case 0xEE: return body.starts(with: Data("Adobe".utf8))
-        default: return false
+    /// Unknown segments count as not needed, because they can hold anything.
+    private static func isNeededForDisplay(_ marker: UInt8, body: some Sequence<UInt8>) -> Bool {
+        switch marker {
+        case 0xC0...0xCF, 0xDA...0xDF: true // Frames, tables, and scans.
+        case 0xE0: body.starts(with: Data("JFIF\0".utf8))
+        case 0xE2: body.starts(with: Data("ICC_PROFILE\0".utf8))
+        case 0xEE: body.starts(with: Data("Adobe".utf8))
+        default: false
+        }
+    }
+
+    // MARK: GIF blocks
+
+    private static func isGIF(_ data: Data) -> Bool {
+        data.starts(with: Data("GIF87a".utf8)) || data.starts(with: Data("GIF89a".utf8))
+    }
+
+    /// Allows only pictures, their timing, and the loop count. Comments, other extensions, and bytes after the
+    /// end are not clean.
+    private static func isCleanGIF(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            func colorTableSize(_ flags: UInt8) -> Int { flags & 0x80 == 0 ? 0 : 6 << Int(flags & 7) }
+            /// Data comes in short blocks, each after its own length. A length of zero ends the list.
+            func endOfBlocks(from start: Int) -> Int {
+                var position = start
+                while position < bytes.count, bytes[position] != 0 { position += Int(bytes[position]) + 1 }
+                return position + 1
+            }
+            guard bytes.count > 13 else { return false }
+            var position = 13 + colorTableSize(bytes[10])
+            while position < bytes.count {
+                switch bytes[position] {
+                case 0x3B: return position + 1 == bytes.count
+                case 0x2C where position + 9 < bytes.count:
+                    // The descriptor, an optional color table, and one byte for the code size come first.
+                    position = endOfBlocks(from: position + 11 + colorTableSize(bytes[position + 9]))
+                case 0x21 where position + 1 < bytes.count:
+                    let body = bytes[(position + 2)...]
+                    let isLoopCount = bytes[position + 1] == 0xFF
+                        && ["NETSCAPE2.0", "ANIMEXTS1.0"].contains { body.starts(with: [11] + Array($0.utf8)) }
+                    guard bytes[position + 1] == 0xF9 || isLoopCount else { return false }
+                    position = endOfBlocks(from: position + 2)
+                default: return false
+                }
+            }
+            return false
         }
     }
 }

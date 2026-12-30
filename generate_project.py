@@ -7,8 +7,31 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 
 MARKETING_VERSION = "0.1.0"
+ICLOUD_ENTITLEMENTS = "Glovebook.entitlements"
+ICLOUD_INFO_PLIST = "iOS-Info-iCloud.plist"
+
+
+def write_icloud_files(root: Path, project_dir: Path, *, bundle_id: str, enable_icloud: bool) -> None:
+    """Write the iCloud entitlements and Info.plist, or remove old ones from a build without iCloud."""
+    entitlements_path = project_dir / ICLOUD_ENTITLEMENTS
+    info_path = project_dir / ICLOUD_INFO_PLIST
+    if not enable_icloud:
+        entitlements_path.unlink(missing_ok=True)
+        info_path.unlink(missing_ok=True)
+        return
+    # The container name must match GlovebookModelContainerFactory.makeContainer.
+    entitlements = {
+        "com.apple.developer.icloud-services": ["CloudKit"],
+        "com.apple.developer.icloud-container-identifiers": [f"iCloud.{bundle_id}"],
+    }
+    entitlements_path.write_bytes(plistlib.dumps(entitlements))
+    info = plistlib.loads((root / "iOS-Info.plist").read_bytes())
+    # CloudKit announces changes from other devices with silent notifications.
+    info["UIBackgroundModes"] = ["remote-notification"]
+    info_path.write_bytes(plistlib.dumps(info))
 
 
 def generate_project(
@@ -41,8 +64,11 @@ def generate_project(
     services_builds: list[str] = []
     app_files: list[str] = []
     app_builds: list[str] = []
+    mac_builds: list[str] = []
 
-    def add_sources(subdir: Path, target_files: list[str], target_builds: list[str]) -> None:
+    def add_sources(
+        subdir: Path, target_files: list[str], target_builds: list[str], mac_target_builds: list[str] | None = None
+    ) -> None:
         if not subdir.is_dir():
             return
         for path in sorted(subdir.rglob("*.swift")):
@@ -56,47 +82,43 @@ def generate_project(
             )
             target_files.append(file_ref)
             target_builds.append(obj("build:" + rel, f"isa = PBXBuildFile; fileRef = {file_ref};"))
+            # Xcode needs a separate build file entry for each target that uses a file.
+            if mac_target_builds is not None:
+                mac_target_builds.append(obj("build-mac:" + rel, f"isa = PBXBuildFile; fileRef = {file_ref};"))
 
     sources_dir = root / "Sources"
     add_sources(sources_dir / "GlovebookCore", core_files, core_builds)
     add_sources(sources_dir / "GlovebookServices", services_files, services_builds)
-    add_sources(sources_dir / "GlovebookApp", app_files, app_builds)
+    add_sources(sources_dir / "GlovebookApp", app_files, app_builds, mac_builds)
 
     files: list[str] = core_files + services_files + app_files
     resource_builds: list[str] = []
+    mac_resource_builds: list[str] = []
+
+    def add_resource(name: str, file_type: str) -> None:
+        res_ref = obj(
+            name,
+            f"isa = PBXFileReference; lastKnownFileType = {file_type}; path = {q(name)}; sourceTree = SOURCE_ROOT;",
+        )
+        files.append(res_ref)
+        resource_builds.append(obj("build:" + name, f"isa = PBXBuildFile; fileRef = {res_ref};"))
+        mac_resource_builds.append(obj("build-mac:" + name, f"isa = PBXBuildFile; fileRef = {res_ref};"))
 
     for res_name, file_type in (
         ("PrivacyInfo.xcprivacy", "text.xml"),
         ("Localizable.xcstrings", "text.json.xcstrings"),
     ):
-        res_path = root / res_name
-        if res_path.is_file():
-            res_ref = obj(
-                res_name,
-                f"isa = PBXFileReference; lastKnownFileType = {file_type}; "
-                f"path = {q(res_name)}; sourceTree = SOURCE_ROOT;",
-            )
-            files.append(res_ref)
-            resource_builds.append(
-                obj("build:" + res_name, f"isa = PBXBuildFile; fileRef = {res_ref};")
-            )
+        if (root / res_name).is_file():
+            add_resource(res_name, file_type)
 
     assets_path = root / "Assets.xcassets"
     if assets_path.is_dir():
-        assets_ref = obj(
-            "Assets.xcassets",
-            "isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; "
-            "path = Assets.xcassets; sourceTree = SOURCE_ROOT;",
-        )
-        files.append(assets_ref)
-        resource_builds.append(
-            obj("build:Assets.xcassets", f"isa = PBXBuildFile; fileRef = {assets_ref};")
-        )
+        add_resource("Assets.xcassets", "folder.assetcatalog")
 
     project_id = uid("project")
 
     def static_library(name: str, builds: list[str], dependencies: list[str]) -> tuple[str, str, str, str]:
-        """Add a Swift 6 static library and return its product, target, link, and dependency IDs."""
+        """Add a Swift 6 static library for iOS and macOS, and return its product, target, link, and dependency IDs."""
         lib_product = obj(
             f"product:{name}",
             "isa = PBXFileReference; explicitFileType = archive.ar; "
@@ -120,8 +142,9 @@ def generate_project(
                 "PRODUCT_MODULE_NAME": name,
                 "SKIP_INSTALL": "YES",
                 "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
-                "SDKROOT": "iphoneos",
-                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+                "MACOSX_DEPLOYMENT_TARGET": "14.0",
+                "SDKROOT": "auto",
+                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator macosx",
                 "TARGETED_DEVICE_FAMILY": "1,2",
                 "SWIFT_VERSION": "6.0",
                 "SWIFT_STRICT_CONCURRENCY": "complete",
@@ -164,101 +187,130 @@ def generate_project(
     services_product, services_target, services_link, services_dependency = static_library(
         "GlovebookServices", services_builds, [core_dependency]
     )
-    product = obj(
-        "product:Glovebook",
-        "isa = PBXFileReference; explicitFileType = wrapper.application; "
-        "path = Glovebook.app; sourceTree = BUILT_PRODUCTS_DIR;",
+    project_configs = [
+        obj(
+            "project:" + conf,
+            "isa = XCBuildConfiguration; buildSettings = { "
+            f"CLANG_ENABLE_MODULES = YES; GLOVEBOOK_APP_BUNDLE_IDENTIFIER = {q(bundle_id)}; "
+            f"}}; name = {conf};",
+        )
+        for conf in ("Debug", "Release")
+    ]
+
+    def application(
+        name: str,
+        builds: list[str],
+        resources: list[str],
+        links: list[str],
+        platform_settings: dict[str, str],
+        *,
+        conditions: tuple[str, ...] = (),
+    ) -> tuple[str, str]:
+        """Add an app target that builds Glovebook.app, and return its product and target IDs."""
+        app_product = obj(
+            f"product:{name}",
+            "isa = PBXFileReference; explicitFileType = wrapper.application; "
+            "path = Glovebook.app; sourceTree = BUILT_PRODUCTS_DIR;",
+        )
+        phases = [
+            obj(
+                f"{kind}:{name}",
+                f"isa = {isa}; buildActionMask = 2147483647; "
+                f"files = {arr(phase_builds)}; runOnlyForDeploymentPostprocessing = 0;",
+            )
+            for kind, isa, phase_builds in (
+                ("sources", "PBXSourcesBuildPhase", builds),
+                ("frameworks", "PBXFrameworksBuildPhase", links),
+                ("resources", "PBXResourcesBuildPhase", resources),
+            )
+        ]
+        configs: list[str] = []
+        for conf in ("Debug", "Release"):
+            settings = {
+                "PRODUCT_NAME": "Glovebook",
+                "PRODUCT_BUNDLE_IDENTIFIER": "$(GLOVEBOOK_APP_BUNDLE_IDENTIFIER)",
+                **platform_settings,
+                "SWIFT_VERSION": "6.0",
+                "SWIFT_STRICT_CONCURRENCY": "complete",
+                "CODE_SIGN_STYLE": "Automatic",
+                "SWIFT_OPTIMIZATION_LEVEL": "-O" if conf == "Release" else "-Onone",
+                "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+                "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym" if conf == "Release" else "dwarf",
+                "MARKETING_VERSION": MARKETING_VERSION,
+                "CURRENT_PROJECT_VERSION": str(build_number),
+            }
+            active_conditions = (["DEBUG"] if conf == "Debug" else []) + list(conditions)
+            if active_conditions:
+                settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = " ".join(active_conditions)
+            if team_id:
+                settings["DEVELOPMENT_TEAM"] = team_id
+            if assets_path.is_dir():
+                settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
+            rendered = " ".join(f"{k} = {q(v)};" for k, v in settings.items())
+            configs.append(
+                obj(
+                    f"config:{name}:{conf}",
+                    f"isa = XCBuildConfiguration; buildSettings = {{ {rendered} }}; name = {conf};",
+                )
+            )
+        config_list = obj(
+            f"configlist:{name}",
+            f"isa = XCConfigurationList; buildConfigurations = {arr(configs)}; "
+            "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
+        )
+        app_target = obj(
+            f"target:{name}",
+            f"isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = {arr(phases)}; "
+            f"buildRules = (); dependencies = {arr([core_dependency, services_dependency])}; "
+            f"name = {name}; productName = {name}; "
+            f'productReference = {app_product}; productType = "com.apple.product-type.application";',
+        )
+        return app_product, app_target
+
+    ios_settings = {
+        "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
+        "SDKROOT": "iphoneos",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+        "INFOPLIST_FILE": "iOS-Info.plist",
+    }
+    if enable_icloud:
+        ios_settings["INFOPLIST_FILE"] = f"Glovebook.xcodeproj/{ICLOUD_INFO_PLIST}"
+        ios_settings["CODE_SIGN_ENTITLEMENTS"] = f"Glovebook.xcodeproj/{ICLOUD_ENTITLEMENTS}"
+    product, target = application(
+        "Glovebook", app_builds, resource_builds, [core_link, services_link], ios_settings,
+        conditions=("ENABLE_ICLOUD",) if enable_icloud else (),
     )
+    # The Mac app has no iCloud entitlement, so its sync code always stays out.
+    mac_links = [
+        obj(f"framework-mac:{name}", f"isa = PBXBuildFile; fileRef = {lib_product};")
+        for name, lib_product in (("GlovebookCore", core_product), ("GlovebookServices", services_product))
+    ]
+    mac_product, mac_target = application(
+        "GlovebookMac", mac_builds, mac_resource_builds, mac_links,
+        {
+            "MACOSX_DEPLOYMENT_TARGET": "14.0",
+            "SDKROOT": "macosx",
+            "SUPPORTED_PLATFORMS": "macosx",
+            "INFOPLIST_FILE": "macOS-Info.plist",
+            "ENABLE_HARDENED_RUNTIME": "YES",
+        },
+    )
+
     products = obj(
         "products",
-        f'isa = PBXGroup; children = {arr([core_product, services_product, product])}; name = Products; sourceTree = "<group>";',
+        "isa = PBXGroup; "
+        f"children = {arr([core_product, services_product, product, mac_product])}; "
+        'name = Products; sourceTree = "<group>";',
     )
     root_group = obj(
         "group",
         f'isa = PBXGroup; children = {arr(files + [products])}; sourceTree = "<group>";',
     )
-
-    sources_phase = obj(
-        "sources:Glovebook",
-        f"isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; "
-        f"files = {arr(app_builds)}; runOnlyForDeploymentPostprocessing = 0;",
-    )
-    frameworks_phase = obj(
-        "frameworks:Glovebook",
-        f"isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; "
-        f"files = {arr([core_link, services_link])}; runOnlyForDeploymentPostprocessing = 0;",
-    )
-    resources_phase = obj(
-        "resources:Glovebook",
-        f"isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; "
-        f"files = {arr(resource_builds)}; runOnlyForDeploymentPostprocessing = 0;",
-    )
-
-    target_configs: list[str] = []
-    project_configs: list[str] = []
-    for conf in ("Debug", "Release"):
-        conditions: list[str] = []
-        if conf == "Debug":
-            conditions.append("DEBUG")
-        if enable_icloud:
-            conditions.append("ENABLE_ICLOUD")
-
-        settings = {
-            "PRODUCT_NAME": "Glovebook",
-            "PRODUCT_BUNDLE_IDENTIFIER": "$(GLOVEBOOK_APP_BUNDLE_IDENTIFIER)",
-            "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
-            "SDKROOT": "iphoneos",
-            "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
-            "TARGETED_DEVICE_FAMILY": "1,2",
-            "SWIFT_VERSION": "6.0",
-            "SWIFT_STRICT_CONCURRENCY": "complete",
-            "INFOPLIST_FILE": "iOS-Info.plist",
-            "CODE_SIGN_STYLE": "Automatic",
-            "SWIFT_OPTIMIZATION_LEVEL": "-O" if conf == "Release" else "-Onone",
-            "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
-            "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym" if conf == "Release" else "dwarf",
-            "MARKETING_VERSION": MARKETING_VERSION,
-            "CURRENT_PROJECT_VERSION": str(build_number),
-        }
-        if conditions:
-            settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = " ".join(conditions)
-        if team_id:
-            settings["DEVELOPMENT_TEAM"] = team_id
-        if assets_path.is_dir():
-            settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
-        rendered = " ".join(f"{k} = {q(v)};" for k, v in settings.items())
-        target_configs.append(
-            obj(
-                "target:" + conf,
-                f"isa = XCBuildConfiguration; buildSettings = {{ {rendered} }}; name = {conf};",
-            )
-        )
-        project_configs.append(
-            obj(
-                "project:" + conf,
-                "isa = XCBuildConfiguration; buildSettings = { "
-                f"CLANG_ENABLE_MODULES = YES; GLOVEBOOK_APP_BUNDLE_IDENTIFIER = {q(bundle_id)}; "
-                f"}}; name = {conf};",
-            )
-        )
-
-    target_config_list = obj(
-        "targetconfig",
-        f"isa = XCConfigurationList; buildConfigurations = {arr(target_configs)}; "
-        "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
-    )
     project_config_list = obj(
         "projectconfig",
         f"isa = XCConfigurationList; buildConfigurations = {arr(project_configs)}; "
         "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
-    )
-
-    target = obj(
-        "target:Glovebook",
-        f"isa = PBXNativeTarget; buildConfigurationList = {target_config_list}; "
-        f"buildPhases = {arr([sources_phase, frameworks_phase, resources_phase])}; "
-        f"buildRules = (); dependencies = {arr([core_dependency, services_dependency])}; name = Glovebook; productName = Glovebook; "
-        f'productReference = {product}; productType = "com.apple.product-type.application";',
     )
 
     objects[project_id] = (
@@ -267,11 +319,12 @@ def generate_project(
         'compatibilityVersion = "Xcode 14.0"; developmentRegion = en; '
         "hasScannedForEncodings = 0; knownRegions = (en,Base); "
         f'mainGroup = {root_group}; productRefGroup = {products}; '
-        f'projectDirPath = ""; projectRoot = ""; targets = {arr([core_target, services_target, target])};'
+        f'projectDirPath = ""; projectRoot = ""; targets = {arr([core_target, services_target, target, mac_target])};'
     )
 
     project_dir = root / "Glovebook.xcodeproj"
     project_dir.mkdir(exist_ok=True)
+    write_icloud_files(root, project_dir, bundle_id=bundle_id, enable_icloud=enable_icloud)
     pbxproj = project_dir / "project.pbxproj"
     body = "\n".join(f"{key} = {{ {val} }};" for key, val in objects.items())
     pbxproj.write_text(
@@ -307,7 +360,7 @@ def main() -> None:
     icloud_group.add_argument(
         "--enable-icloud",
         action="store_true",
-        help="Set ENABLE_ICLOUD compilation condition for optional Private iCloud sync builds",
+        help="Add iCloud sync to the iOS app: ENABLE_ICLOUD, CloudKit entitlements, and remote-notification",
     )
     args = parser.parse_args()
     pbxproj = generate_project(

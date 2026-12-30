@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "GlovebookCore", targets: ["GlovebookCore"]),
         .library(name: "GlovebookServices", targets: ["GlovebookServices"]),
+        .library(name: "GlovebookPersistence", targets: ["GlovebookPersistence"]),
     ],
     targets: [
         .target(
@@ -18,6 +19,12 @@ let package = Package(
             dependencies: ["GlovebookCore"],
             path: "Sources/GlovebookServices"
         ),
+        // The app compiles these files itself. This target lets the offline tests reach them too.
+        .target(
+            name: "GlovebookPersistence",
+            dependencies: ["GlovebookCore", "GlovebookServices"],
+            path: "Sources/GlovebookApp/Persistence"
+        ),
         .testTarget(
             name: "GlovebookCoreTests",
             dependencies: ["GlovebookCore"],
@@ -27,6 +34,11 @@ let package = Package(
             name: "GlovebookServicesTests",
             dependencies: ["GlovebookServices", "GlovebookCore"],
             path: "Tests/GlovebookServicesTests"
+        ),
+        .testTarget(
+            name: "GlovebookPersistenceTests",
+            dependencies: ["GlovebookPersistence", "GlovebookServices", "GlovebookCore"],
+            path: "Tests/GlovebookPersistenceTests"
         ),
     ]
 )

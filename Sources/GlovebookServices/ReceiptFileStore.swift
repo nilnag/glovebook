@@ -7,12 +7,14 @@ public enum ReceiptFileError: Error, Sendable, Equatable {
     /// Something other than a plain file has this name, or the folder is not a folder.
     case unexpectedItem(String)
     case missingFile(String)
+    case fileTooLarge(String)
 }
 
 extension ReceiptFileError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingFile: "This receipt photo is not on this device."
+        case .fileTooLarge: "This receipt photo is too large to open."
         case .invalidFilename, .outsideDirectory, .symbolicLinkRejected, .unexpectedItem:
             "This receipt photo has a name or location that Glovebook cannot use."
         }
@@ -32,8 +34,19 @@ public enum ReceiptFileStore: Sendable {
 
     public static func loadReceipt(filename: String, in directory: URL) throws -> Data {
         let url = try resolve(filename, in: directory)
-        guard try existingFile(at: url) else { throw ReceiptFileError.missingFile(filename) }
-        return try Data(contentsOf: url)
+        do {
+            let folder = try PinnedFile.openFolder(url.deletingLastPathComponent().path)
+            defer { close(folder) }
+            return try PinnedFile.read(filename, in: folder, maximumBytes: BackupDirectoryStore.maximumFileBytes)
+        } catch let failure as PinnedFile.Failure {
+            switch failure {
+            case .missing: throw ReceiptFileError.missingFile(filename)
+            case .symbolicLink: throw ReceiptFileError.symbolicLinkRejected(filename)
+            case .unexpectedType: throw ReceiptFileError.unexpectedItem(filename)
+            case .tooLarge: throw ReceiptFileError.fileTooLarge(filename)
+            case .unreadable: throw CocoaError(.fileReadUnknown)
+            }
+        }
     }
 
     /// Does nothing if the file is already gone.

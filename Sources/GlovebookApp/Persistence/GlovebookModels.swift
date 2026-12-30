@@ -18,7 +18,9 @@ protocol VehicleOwnedSnapshot: RecordSnapshot {
 
 protocol ReceiptSnapshot: VehicleOwnedSnapshot {
     var receiptFilename: String? { get }
-    func withReceipt(_ filename: String?) -> Self
+    var receiptExplicitlyRemoved: Bool { get }
+    /// Without `explicitlyRemoved`, a nil name means the photo is only unavailable here.
+    func withReceipt(_ filename: String?, explicitlyRemoved: Bool) -> Self
 }
 
 extension Array where Element: RecordSnapshot {
@@ -26,6 +28,18 @@ extension Array where Element: RecordSnapshot {
     func changed(since existing: [Element]) -> [Element] {
         let old = Dictionary(existing.map { ($0.recordID, $0) }) { first, _ in first }
         return filter { old[$0.recordID] != $0 }
+    }
+}
+
+extension Array where Element: ReceiptSnapshot {
+    /// Puts back the names of photos that are on another device. Photos removed on purpose stay removed.
+    func keepingUnavailableReceipts(of saved: [Element]) -> [Element] {
+        let names = Dictionary(saved.map { ($0.recordID, $0.receiptFilename) }) { first, _ in first }
+        return map { entry in
+            guard entry.receiptFilename == nil, !entry.receiptExplicitlyRemoved,
+                  let name = names[entry.recordID] ?? nil else { return entry }
+            return entry.withReceipt(name, explicitlyRemoved: false)
+        }
     }
 }
 
@@ -64,6 +78,8 @@ public final class VehicleRecord {
     public var licensePlate: String?
     public var vin: String?
     public var customNotes: String?
+    public var odometerReading: Double?
+    public var odometerReadingDate: Date?
     public var updatedAt: Date = Date.distantPast
 
     @Relationship(deleteRule: .cascade, inverse: \FuelEntryRecord.vehicle)
@@ -94,6 +110,8 @@ public final class VehicleRecord {
         licensePlate = snapshot.specs.licensePlate
         vin = snapshot.specs.vin
         customNotes = snapshot.specs.customNotes
+        odometerReading = snapshot.odometerReading
+        odometerReadingDate = snapshot.odometerReadingDate
         updatedAt = snapshot.updatedAt
     }
 
@@ -108,7 +126,7 @@ public final class VehicleRecord {
                 tirePSIRear: tirePSIRear, wiperSizes: wiperSizes, coolantNotes: coolantNotes, bulbNotes: bulbNotes,
                 licensePlate: licensePlate, vin: vin, customNotes: customNotes
             ),
-            updatedAt: updatedAt
+            odometerReading: odometerReading, odometerReadingDate: odometerReadingDate, updatedAt: updatedAt
         )
     }
 }
@@ -129,6 +147,7 @@ public final class FuelEntryRecord {
     public var endSoCPercent: Double?
     public var notes: String = ""
     public var receiptFilename: String?
+    public var receiptExplicitlyRemoved: Bool = false
     public var createdAt: Date = Date.distantPast
     public var updatedAt: Date = Date.distantPast
 
@@ -150,6 +169,7 @@ public final class FuelEntryRecord {
         endSoCPercent = snapshot.endSoCPercent
         notes = snapshot.notes
         receiptFilename = snapshot.receiptFilename
+        receiptExplicitlyRemoved = snapshot.receiptExplicitlyRemoved
         createdAt = snapshot.createdAt
         updatedAt = snapshot.updatedAt
     }
@@ -159,7 +179,8 @@ public final class FuelEntryRecord {
             recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
             totalCost: StoredMoney.value(totalCostText), isFull: isFull, missedPrevious: missedPrevious,
             rollbackApproved: rollbackApproved, startSoCPercent: startSoCPercent, endSoCPercent: endSoCPercent,
-            notes: notes, receiptFilename: receiptFilename, createdAt: createdAt, updatedAt: updatedAt
+            notes: notes, receiptFilename: receiptFilename, receiptExplicitlyRemoved: receiptExplicitlyRemoved,
+            createdAt: createdAt, updatedAt: updatedAt
         )
     }
 }
@@ -180,6 +201,7 @@ public final class ServiceEntryRecord {
     public var totalCostText: String = "0"
     public var notes: String = ""
     public var receiptFilename: String?
+    public var receiptExplicitlyRemoved: Bool = false
     public var createdAt: Date = Date.distantPast
     public var updatedAt: Date = Date.distantPast
 
@@ -201,6 +223,7 @@ public final class ServiceEntryRecord {
         totalCostText = StoredMoney.text(snapshot.totalCost)
         notes = snapshot.notes
         receiptFilename = snapshot.receiptFilename
+        receiptExplicitlyRemoved = snapshot.receiptExplicitlyRemoved
         createdAt = snapshot.createdAt
         updatedAt = snapshot.updatedAt
     }
@@ -212,7 +235,8 @@ public final class ServiceEntryRecord {
             category: ServiceCategory(rawValue: categoryRaw) ?? .other, title: title, isDIY: isDIY,
             shopName: shopName, partsCost: StoredMoney.value(partsCostText),
             laborCost: StoredMoney.value(laborCostText), totalCost: StoredMoney.value(totalCostText), notes: notes,
-            receiptFilename: receiptFilename, createdAt: createdAt, updatedAt: updatedAt
+            receiptFilename: receiptFilename, receiptExplicitlyRemoved: receiptExplicitlyRemoved,
+            createdAt: createdAt, updatedAt: updatedAt
         )
     }
 }
@@ -262,22 +286,23 @@ extension VehicleSnapshot: RecordSnapshot {}
 extension MaintenanceRuleSnapshot: VehicleOwnedSnapshot {}
 
 extension FuelEntrySnapshot: ReceiptSnapshot {
-    func withReceipt(_ filename: String?) -> FuelEntrySnapshot {
+    func withReceipt(_ filename: String?, explicitlyRemoved: Bool) -> FuelEntrySnapshot {
         FuelEntrySnapshot(
             recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
             totalCost: totalCost, isFull: isFull, missedPrevious: missedPrevious, rollbackApproved: rollbackApproved,
             startSoCPercent: startSoCPercent, endSoCPercent: endSoCPercent, notes: notes, receiptFilename: filename,
-            createdAt: createdAt, updatedAt: updatedAt
+            receiptExplicitlyRemoved: explicitlyRemoved, createdAt: createdAt, updatedAt: updatedAt
         )
     }
 }
 
 extension ServiceEntrySnapshot: ReceiptSnapshot {
-    func withReceipt(_ filename: String?) -> ServiceEntrySnapshot {
+    func withReceipt(_ filename: String?, explicitlyRemoved: Bool) -> ServiceEntrySnapshot {
         ServiceEntrySnapshot(
             recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, category: category, title: title,
             isDIY: isDIY, shopName: shopName, partsCost: partsCost, laborCost: laborCost, totalCost: totalCost,
-            notes: notes, receiptFilename: filename, createdAt: createdAt, updatedAt: updatedAt
+            notes: notes, receiptFilename: filename, receiptExplicitlyRemoved: explicitlyRemoved,
+            createdAt: createdAt, updatedAt: updatedAt
         )
     }
 }
@@ -314,6 +339,16 @@ extension ModelContext {
             best[snapshot.recordID] = snapshot
         }
         return Array(best.values)
+    }
+
+    /// Throws if a newer copy is already saved, because saving writes to every copy and would undo that edit.
+    func rejectStale<Record: SnapshotRecord>(_ snapshots: [Record.Snapshot], as type: Record.Type) throws {
+        let ids = Set(snapshots.map(\.recordID))
+        let saved = try newest(type) { ids.contains($0.recordID) }
+        let times = Dictionary(saved.map { ($0.recordID, $0.updatedAt) }) { first, _ in first }
+        for snapshot in snapshots where snapshot.updatedAt < times[snapshot.recordID] ?? .distantPast {
+            throw DataTransferError.staleRecord(snapshot.recordID)
+        }
     }
 
     func fetchAll<Record: PersistentModel>(_ type: Record.Type) throws -> [Record] {

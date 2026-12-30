@@ -51,7 +51,92 @@ final class GlovebookServicesTests: XCTestCase {
             let receipt = try ReceiptImageProcessor.sanitizeAndCompress(photo)
             XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(receipt.jpegData), name)
         }
-        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(try makePhoto(width: 80, height: 60)))
+    }
+
+    func testPrivateDataAnywhereInAJPEGIsDetectedAndRemoved() throws {
+        let clean = try ReceiptImageProcessor.sanitizeAndCompress(makePhoto(width: 80, height: 60, noisy: true)).jpegData
+        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(clean))
+        let text = Data("plate NNAG-2026".utf8)
+        let comment = Data([0xFF, 0xFE, 0, UInt8(text.count + 2)]) + text
+        let exif = Data([0xFF, 0xE1, 0, 8]) + Data("Exif\0\0".utf8)
+        let end = clean.count - 2 // The end marker takes two bytes.
+        let dirty: [(String, Data)] = [
+            ("comment after the end", clean + comment),
+            ("one extra byte", clean + Data([0])),
+            ("second image", clean + clean),
+            ("comment after the scan", clean.prefix(end) + comment + clean.suffix(2)),
+            ("Exif after the scan", clean.prefix(end) + exif + clean.suffix(2)),
+            ("comment between scans", clean.prefix(end) + comment + scan(of: clean) + clean.suffix(2)),
+            ("empty Exif in the header", clean.prefix(2) + exif + clean.dropFirst(2)),
+            ("unknown segment", clean.prefix(2) + Data([0xFF, 0xF0, 0, 4, 1, 2]) + clean.dropFirst(2)),
+            ("no end marker", clean.prefix(end)),
+        ]
+        for (name, photo) in dirty {
+            XCTAssertTrue(ReceiptImageProcessor.containsSensitiveMetadata(photo), name)
+            guard name != "no end marker" else { continue }
+            let cleaned = try ReceiptImageProcessor.preparedForStorage(photo)
+            XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(cleaned), name)
+            XCTAssertNil(cleaned.range(of: text), name)
+        }
+        // Several scans, stuffed bytes, and restart markers are normal parts of a picture.
+        let pixels = Data([0x12, 0xFF, 0x00, 0xFE, 0xFF, 0xD0, 0x34, 0xFF, 0xD7])
+        let progressive = clean.prefix(end) + scan(of: clean) + pixels + clean.suffix(2)
+        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(progressive))
+    }
+
+    func testGIFCommentsAndExtraBytesAreDetected() throws {
+        let clean = try makePhoto(width: 40, height: 30, type: .gif)
+        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(clean))
+        let comment = Data([0x21, 0xFE, 5]) + Data("plate".utf8) + Data([0])
+        let xmp = Data([0x21, 0xFF, 11]) + Data("XMP DataXMP".utf8) + Data([1, 65, 0])
+        let loop = Data([0x21, 0xFF, 11]) + Data("NETSCAPE2.0".utf8) + Data([3, 1, 0, 0, 0])
+        for (name, extra, isSensitive) in [("comment", comment, true), ("XMP", xmp, true), ("loop", loop, false)] {
+            let photo = clean.dropLast() + extra + clean.suffix(1)
+            XCTAssertEqual(ReceiptImageProcessor.containsSensitiveMetadata(photo), isSensitive, name)
+        }
+        XCTAssertTrue(ReceiptImageProcessor.containsSensitiveMetadata(clean + Data("plate".utf8)))
+        XCTAssertTrue(ReceiptImageProcessor.containsSensitiveMetadata(clean.dropLast()))
+        let stored = try ReceiptImageProcessor.preparedForStorage(clean.dropLast() + comment + clean.suffix(1))
+        XCTAssertTrue(stored.starts(with: [0xFF, 0xD8]))
+        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(stored))
+    }
+
+    func testPhotosFromBackupsStayIdenticalOnlyWhenCleanAndReadable() throws {
+        let clean = try ReceiptImageProcessor.sanitizeAndCompress(makePhoto(width: 80, height: 60)).jpegData
+        XCTAssertEqual(try ReceiptImageProcessor.preparedForStorage(clean), clean)
+        for photo in try [makePhoto(width: 80, height: 60, metadata: privateMetadata), makePhoto(width: 8, height: 8, type: .png)] {
+            let stored = try ReceiptImageProcessor.preparedForStorage(photo)
+            XCTAssertTrue(stored.starts(with: [0xFF, 0xD8]))
+            XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(stored))
+        }
+        let limit = BackupDirectoryStore.maximumFileBytes
+        XCTAssertThrowsError(try ReceiptImageProcessor.preparedForStorage(Data(count: limit + 1))) {
+            XCTAssertEqual($0 as? ReceiptImageError, .inputTooLarge(bytes: limit + 1, maximum: limit))
+        }
+        for damaged in [Data(), Data("not a photo".utf8), clean.dropLast(2), try pixelBomb()] {
+            XCTAssertThrowsError(try ReceiptImageProcessor.preparedForStorage(damaged))
+        }
+    }
+
+    func testPreviewImagesHaveTheSameLimits() throws {
+        let sideways = try makePhoto(width: 2_000, height: 1_000, metadata: [kCGImagePropertyOrientation as String: 6])
+        let preview = try ReceiptImageProcessor.decodePreviewImage(sideways)
+        XCTAssertEqual([preview.width, preview.height], [450, 900])
+        let small = try ReceiptImageProcessor.decodePreviewImage(sideways, maxLongEdge: 100)
+        XCTAssertEqual([small.width, small.height], [50, 100])
+
+        let limit = ReceiptImageProcessor.maximumInputBytes
+        let photo = try makePhoto(width: 200, height: 100, noisy: true)
+        for (data, expected) in [
+            (Data(), ReceiptImageError.emptyInput), (Data("not a photo".utf8), .unreadableImage),
+            (Data(count: limit + 1), .inputTooLarge(bytes: limit + 1, maximum: limit)),
+            (photo.prefix(photo.count / 2), .unreadableImage),
+            (try pixelBomb(), .tooManyPixels(width: 16_000, height: 16_000)),
+        ] {
+            XCTAssertThrowsError(try ReceiptImageProcessor.decodePreviewImage(data)) {
+                XCTAssertEqual($0 as? ReceiptImageError, expected)
+            }
+        }
     }
 
     func testJPEGCommentIsDetectedAndRemoved() throws {
@@ -71,7 +156,6 @@ final class GlovebookServicesTests: XCTestCase {
         let sideways = try makePhoto(
             width: 200, height: 100, metadata: [kCGImagePropertyOrientation as String: 6]
         )
-        XCTAssertFalse(ReceiptImageProcessor.containsSensitiveMetadata(sideways), "Rotation is not private")
         let upright = try ReceiptImageProcessor.sanitizeAndCompress(sideways)
         XCTAssertEqual([upright.pixelWidth, upright.pixelHeight], [100, 200])
     }
@@ -142,15 +226,89 @@ final class GlovebookServicesTests: XCTestCase {
 
     func testBinderEmbedsCleanThumbnailsOnlyWhenAsked() throws {
         let input = try binderInput()
-        let with = try ResaleBinderPDFRenderer.render(input: input)
-        let without = try ResaleBinderPDFRenderer.render(
-            input: input, options: ResaleBinderOptions(includeReceiptThumbnails: false)
+        let with = try ResaleBinderPDFRenderer.render(
+            input: input, options: ResaleBinderOptions(includeReceiptThumbnails: true)
         )
+        // Printed invoices can show the VIN, plate, and address, so photos are off unless the owner adds them.
+        XCTAssertFalse(ResaleBinderOptions().includeReceiptThumbnails)
+        let without = try ResaleBinderPDFRenderer.render(input: input)
         XCTAssertGreaterThan(with.count, without.count)
         XCTAssertNotNil(with.range(of: Data("/Subtype /Image".utf8)))
         XCTAssertNil(without.range(of: Data("/Subtype /Image".utf8)))
         XCTAssertNil(with.range(of: Data("SecretCam".utf8)))
         XCTAssertTrue(try pdfText(with).contains("Receipt image not available."), "A missing photo is reported")
+    }
+
+    func testBinderHidesIdentifiersHoweverTheyAreTyped() throws {
+        let notes = [
+            "Plate NNAG    2026 seen", "plate n.n.a.g / 2 0 2 6", "NNAG -- (2026)", "N\u{200B}NAG_2026",
+            "VIN ends 3A004352", "last eight: 3a00-4352.", "1HGCM826     33A004352",
+        ]
+        let entries = notes.map { note in
+            ServiceEntrySnapshot(
+                recordID: UUID(), vehicleID: vehicleID, date: baseDate, category: .repair, title: "Repair",
+                totalCost: 1, notes: note + " part X3A0043529", createdAt: baseDate, updatedAt: baseDate
+            )
+        }
+        let input = ResaleBinderInput(vehicle: vehicle(), serviceEntries: entries, generatedAt: baseDate)
+        func plain(_ options: ResaleBinderOptions) throws -> String {
+            try pdfText(ResaleBinderPDFRenderer.render(input: input, options: options)).uppercased()
+                .filter { $0.isLetter || $0.isNumber }.replacingOccurrences(of: "X3A0043529", with: "")
+        }
+        let hidden = try plain(ResaleBinderOptions())
+        XCTAssertFalse(hidden.contains("NNAG2026"))
+        XCTAssertFalse(hidden.contains("3A004352"))
+        let raw = try pdfText(ResaleBinderPDFRenderer.render(input: input))
+        XCTAssertTrue(raw.contains("X3A0043529"), "A longer part number is not the VIN")
+        XCTAssertTrue(raw.contains("Plate [hidden] seen"))
+        let shown = try plain(ResaleBinderOptions(includeVIN: true, includeLicensePlate: true))
+        XCTAssertTrue(shown.contains("NNAG2026") && shown.contains("ENDS3A004352"))
+    }
+
+    func testBinderFilenameNeverRevealsAHiddenIdentifier() {
+        func filename(_ name: String, vin: Bool, plate: Bool) -> String {
+            ResaleBinderPDFRenderer.safeFilename(
+                for: VehicleSnapshot(recordID: vehicleID, name: name, unitPresetRaw: "usMPG", updatedAt: baseDate),
+                options: ResaleBinderOptions(includeVIN: vin, includeLicensePlate: plate)
+            )
+        }
+        for (vin, plate) in [(false, false), (true, false), (false, true)] {
+            XCTAssertEqual(filename("Outback (AB12)", vin: vin, plate: plate), "Vehicle Service Binder")
+        }
+        for (name, expected) in [
+            ("Outback (AB12)", "Outback (AB12) Service Binder"), ("a/b:c\\d\ne", "a b c d e Service Binder"),
+            ("../..", "Vehicle Service Binder"), (" \t", "Vehicle Service Binder"), (".hidden", "hidden Service Binder"),
+        ] {
+            XCTAssertEqual(filename(name, vin: true, plate: true), expected)
+        }
+        XCTAssertLessThan(filename(String(repeating: "🚙", count: 200), vin: true, plate: true).utf8.count, 250)
+    }
+
+    func testBinderUsesTheGivenThresholdsAndNewestReading() throws {
+        let rule = MaintenanceRuleSnapshot(
+            recordID: UUID(), vehicleID: vehicleID, title: "Tires", intervalDistance: 5_000, lastServiceOdometer: 10_000,
+            updatedAt: baseDate
+        )
+        func text(reading: Double?, on date: Date?, thresholds: ReminderThresholds = ReminderThresholds()) throws -> String {
+            let car = VehicleSnapshot(
+                recordID: vehicleID, name: "Wagon", unitPresetRaw: "usMPG", odometerReading: reading,
+                odometerReadingDate: date, updatedAt: baseDate
+            )
+            return try pdfText(ResaleBinderPDFRenderer.render(input: ResaleBinderInput(
+                vehicle: car, fuelEntries: fills(), maintenanceRules: [rule], generatedAt: baseDate,
+                reminderThresholds: thresholds
+            )))
+        }
+        let later = baseDate + 30 * 86_400
+        XCTAssertTrue(try text(reading: nil, on: nil).contains("10,300 mi"))
+        XCTAssertTrue(try text(reading: 14_000, on: later).contains("14,000 mi"))
+        XCTAssertTrue(try text(reading: 14_000, on: baseDate - 1).contains("10,300 mi"), "An older reading does not count")
+        // At the same time, the higher odometer is the latest one, whichever record was made last.
+        XCTAssertTrue(try text(reading: 10_200, on: baseDate + 86_400).contains("10,300 mi"))
+        XCTAssertFalse(try text(reading: 14_000, on: later).contains("Due soon"))
+        let wide = ReminderThresholds(soonMiles: 1_000)
+        XCTAssertTrue(try text(reading: 14_000, on: later, thresholds: wide).contains("Due soon"))
+        XCTAssertTrue(try text(reading: 15_001, on: later).contains("Overdue"))
     }
 
     func testBinderKeepsEveryWordOfAVeryLongNote() throws {
@@ -263,6 +421,102 @@ final class GlovebookServicesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: keep), Data("keep".utf8))
     }
 
+    func testOnlyRealBackupsAndEmptyFoldersAreReplaced() throws {
+        let manager = FileManager.default
+        let package = try BackupPackageCodec.encode(payload: try backupPayload(), exportedAt: baseDate)
+        let outside = folder.appendingPathComponent("outside")
+        try Data("outside".utf8).write(to: outside)
+        func add(_ name: String, _ text: String = "keep") throws {
+            try Data(text.utf8).write(to: backupURL.appendingPathComponent(name))
+        }
+        func link(_ name: String) throws {
+            try? manager.removeItem(at: backupURL.appendingPathComponent(name))
+            try manager.createSymbolicLink(at: backupURL.appendingPathComponent(name), withDestinationURL: outside)
+        }
+        func makeFolder(_ name: String) throws {
+            try manager.createDirectory(at: backupURL.appendingPathComponent(name), withIntermediateDirectories: false)
+        }
+        let extensionManifest = #"{"manifest_version": 3, "name": "My Extension"}"#
+        let refused: [(name: String, startsAsBackup: Bool, change: () throws -> Void)] = [
+            ("text named manifest", false, { try add("manifest.json"); try add("keep.txt") }),
+            ("browser extension", false, { try add("manifest.json", extensionManifest); try add("background.js") }),
+            ("only another app's manifest", false, { try add("manifest.json", extensionManifest) }),
+            ("version without contents", false, { try add("manifest.json", #"{"formatVersion": 1}"#) }),
+            ("data without a manifest", false, { try add("vehicles.json") }),
+            ("empty receipts folder", false, { try makeFolder("receipts") }),
+            (".DS_Store folder", false, { try makeFolder(".DS_Store"); try add(".DS_Store/keep.txt") }),
+            (".DS_Store link", false, { try link(".DS_Store") }),
+            ("backup with an extra file", true, { try add("keep.txt") }),
+            ("backup with an extra folder", true, { try makeFolder("Photos") }),
+            ("backup with an extra photo", true, { try add("receipts/holiday.jpg") }),
+            ("backup with a linked manifest", true, { try link("manifest.json") }),
+            ("backup with a linked photo", true, { try link("receipts/Oil_1.jpg") }),
+            ("backup with a .DS_Store folder", true, { try makeFolder("receipts/.DS_Store") }),
+        ]
+        for (name, startsAsBackup, change) in refused {
+            if startsAsBackup { try writeBackup() } else {
+                try? manager.removeItem(at: backupURL)
+                try manager.createDirectory(at: backupURL, withIntermediateDirectories: false)
+            }
+            try change()
+            let before = try contents(of: backupURL)
+            XCTAssertThrowsError(try BackupDirectoryStore.writePackage(package, to: backupURL), name) {
+                XCTAssertEqual($0 as? BackupDirectoryError, .invalidDirectory("Garage.glovebookbackup"), name)
+            }
+            XCTAssertEqual(try contents(of: backupURL), before, name)
+        }
+        XCTAssertEqual(try Data(contentsOf: outside), Data("outside".utf8))
+
+        // A damaged backup can be replaced, and so can a folder that Finder has only opened.
+        try writeBackup()
+        try add("vehicles.json", "damaged")
+        try manager.removeItem(at: backupURL.appendingPathComponent("records.csv"))
+        try BackupDirectoryStore.writePackage(package, to: backupURL)
+        XCTAssertNoThrow(try BackupDirectoryStore.readPackage(from: backupURL))
+        try manager.removeItem(at: backupURL)
+        try manager.createDirectory(at: backupURL, withIntermediateDirectories: false)
+        try add(".DS_Store", "finder")
+        try BackupDirectoryStore.writePackage(package, to: backupURL)
+        XCTAssertNoThrow(try BackupDirectoryStore.readPackage(from: backupURL))
+    }
+
+    func testFalseFileSizesAreRejectedBeforeLoading() throws {
+        let limit = BackupDirectoryStore.maximumFileBytes
+        for (size, expected) in [
+            (NSNumber(value: -1), BackupDirectoryError.unreadableFile("records.csv")),
+            (NSNumber(value: Int64.min), .unreadableFile("records.csv")),
+            (NSNumber(value: UInt64.max), .fileTooLarge(path: "records.csv", bytes: .max, maximum: limit)),
+        ] {
+            let package = try BackupPackageCodec.encode(payload: try backupPayload(), exportedAt: baseDate)
+            let wrapper = try BackupDirectoryStore.makeFileWrapper(for: package)
+            wrapper.fileWrappers?["records.csv"]?.fileAttributes[FileAttributeKey.size.rawValue] = size
+            XCTAssertThrowsError(try BackupDirectoryStore.readFileWrapper(wrapper)) {
+                XCTAssertEqual($0 as? BackupDirectoryError, expected)
+            }
+        }
+    }
+
+    func testPipesAreRefusedWithoutWaiting() throws {
+        try writeBackup()
+        let name = "Oil_1.jpg", receipts = backupURL.appendingPathComponent("receipts")
+        let pipe = receipts.appendingPathComponent(name)
+        try FileManager.default.removeItem(at: pipe)
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+        assertReadFails { $0 == .validation(.unexpectedFile("receipts/Oil_1.jpg")) }
+        XCTAssertThrowsError(try ReceiptFileStore.loadReceipt(filename: name, in: receipts)) {
+            XCTAssertEqual($0 as? ReceiptFileError, .unexpectedItem(name))
+        }
+        // Even a pipe or link that appears after the check cannot be read.
+        let descriptor = try PinnedFile.openFolder(receipts.path)
+        defer { close(descriptor) }
+        XCTAssertThrowsError(try PinnedFile.read(name, in: descriptor, maximumBytes: 10)) {
+            XCTAssertEqual($0 as? PinnedFile.Failure, .unexpectedType)
+        }
+        XCTAssertThrowsError(try PinnedFile.read("fuel-0.jpg", in: descriptor, maximumBytes: 10)) {
+            guard case .tooLarge? = $0 as? PinnedFile.Failure else { return XCTFail("\($0)") }
+        }
+    }
+
     func testFileWrapperRoundTripInMemoryAndFromDisk() throws {
         let payload = try backupPayload()
         let package = try BackupPackageCodec.encode(payload: payload, exportedAt: baseDate)
@@ -307,6 +561,15 @@ final class GlovebookServicesTests: XCTestCase {
         try FileManager.default.createSymbolicLink(
             at: receipts.appendingPathComponent("link.jpg"), withDestinationURL: outside
         )
+        let huge = receipts.appendingPathComponent("huge.jpg")
+        try Data().write(to: huge)
+        let handle = try FileHandle(forWritingTo: huge)
+        try handle.truncate(atOffset: UInt64(BackupDirectoryStore.maximumFileBytes + 1))
+        try handle.close()
+        XCTAssertThrowsError(try ReceiptFileStore.loadReceipt(filename: "huge.jpg", in: receipts)) {
+            XCTAssertEqual($0 as? ReceiptFileError, .fileTooLarge("huge.jpg"))
+        }
+        try FileManager.default.removeItem(at: huge)
         let rejected = ReceiptFileError.symbolicLinkRejected("link.jpg")
         XCTAssertThrowsError(try ReceiptFileStore.loadReceipt(filename: "link.jpg", in: receipts)) {
             XCTAssertEqual($0 as? ReceiptFileError, rejected)
@@ -370,6 +633,31 @@ extension GlovebookServicesTests {
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), metadata as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
+    }
+
+    /// The scan header and compressed pixels of a JPEG with a single scan.
+    private func scan(of jpeg: Data) -> Data {
+        guard let start = jpeg.range(of: Data([0xFF, 0xDA]))?.lowerBound else { return Data() }
+        return jpeg[start..<(jpeg.count - 2)]
+    }
+
+    /// A valid 256-megapixel PNG in about 32 KB: one black bit per pixel compresses very well.
+    private func pixelBomb() throws -> Data {
+        let side = 16_000
+        let rows = Data(count: side * (side / 8 + 1))
+        func bytes(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        func chunk(_ type: String, _ body: Data) -> Data {
+            let content = Data(type.utf8) + body
+            let checksum = content.reduce(UInt32.max) { crc, byte in
+                (0..<8).reduce(crc ^ UInt32(byte)) { value, _ in value >> 1 ^ (value & 1 == 1 ? 0xEDB8_8320 : 0) }
+            }
+            return bytes(UInt32(body.count)) + content + bytes(~checksum)
+        }
+        let deflated = try (rows as NSData).compressed(using: .zlib) as Data
+        let pixels = Data([0x78, 0x9C]) + deflated + bytes(UInt32(rows.count % 65_521) << 16 | 1)
+        return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            + chunk("IHDR", bytes(UInt32(side)) + bytes(UInt32(side)) + Data([1, 0, 0, 0, 0]))
+            + chunk("IDAT", pixels) + chunk("IEND", Data())
     }
 
     private func properties(of image: Data) throws -> [String: Any] {
@@ -445,6 +733,17 @@ extension GlovebookServicesTests {
         try? FileManager.default.removeItem(at: backupURL)
         let package = try BackupPackageCodec.encode(payload: try backupPayload(), exportedAt: baseDate)
         try BackupDirectoryStore.writePackage(package, to: backupURL)
+    }
+
+    /// Every item below a folder, with the bytes of plain files. Links are named but not followed.
+    private func contents(of url: URL) throws -> [String: Data] {
+        var result: [String: Data] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: url.path) {
+            let item = url.appendingPathComponent(path)
+            let isFile = try FileManager.default.attributesOfItem(atPath: item.path)[.type] as? FileAttributeType == .typeRegular
+            result[path] = isFile ? try Data(contentsOf: item) : Data()
+        }
+        return result
     }
 
     private func assertReadFails(line: UInt = #line, _ matches: (BackupDirectoryError) -> Bool) {

@@ -4,7 +4,9 @@ import GlovebookServices
 import Observation
 import StoreKit
 import SwiftData
+#if os(iOS)
 import UIKit
+#endif
 
 @MainActor @Observable
 final class AppViewModel {
@@ -16,6 +18,7 @@ final class AppViewModel {
     var toast: String?
     var pendingFuel: PendingFuelSave?
     var backupExport: ExportRequest<GlovebookBackupDocument>?
+    var incompleteBackup: IncompleteBackup?
     var csvExport: ExportRequest<CSVExportDocument>?
     var isPickingBackup = false
 
@@ -42,7 +45,7 @@ final class AppViewModel {
 
     let isDemo: Bool
     let isICloudBuildEnabled = GlovebookModelContainerFactory.isICloudBuildEnabled
-    @ObservationIgnored private var store: DataTransferActor?
+    @ObservationIgnored private(set) var store: DataTransferActor?
     @ObservationIgnored private var reminderTask: Task<Void, Never>?
 
     init() {
@@ -82,26 +85,43 @@ final class AppViewModel {
     var activeFuel: [FuelEntrySnapshot] { fuelEntries.filter { $0.vehicleID == activeVehicleID } }
     var activeServices: [ServiceEntrySnapshot] { serviceEntries.filter { $0.vehicleID == activeVehicleID } }
 
+    var reminderThresholds: ReminderThresholds {
+        ReminderThresholds(soonDays: soonDays, soonMiles: Double(soonMiles), soonKilometers: Double(soonKilometers))
+    }
+
     func money(_ value: Decimal) -> String {
         UnitConversions.formatCurrencyHalfUp(value, currencyCode: currencyCode)
     }
 
+    /// Nil in demo runs, because App Store screenshots must not show any price.
+    func visibleMoney(_ value: Decimal) -> String? { isDemo ? nil : money(value) }
+
     /// True when stored numbers would change meaning if this vehicle switched units.
     func hasReadings(_ vehicleID: UUID) -> Bool {
-        fuelEntries.contains { $0.vehicleID == vehicleID }
+        vehicles.contains { $0.recordID == vehicleID && $0.odometerReading != nil }
+            || fuelEntries.contains { $0.vehicleID == vehicleID }
             || serviceEntries.contains { $0.vehicleID == vehicleID && $0.odometer != nil }
             || maintenanceRules.contains { $0.vehicleID == vehicleID && ($0.intervalDistance ?? $0.lastServiceOdometer) != nil }
     }
 
-    /// Latest reading from a fill-up, charge, or service at or before `date`.
+    /// Latest reading from a fill-up, charge, service, or odometer check at or before `date`, in the order the
+    /// calculators and the binder use: date, odometer, creation time, then ID.
     func latestOdometer(_ vehicleID: UUID, upTo date: Date = .distantFuture, excluding recordID: UUID? = nil) -> Double? {
-        let fuel = fuelEntries.lazy
-            .filter { $0.vehicleID == vehicleID && $0.recordID != recordID && $0.date <= date }
-            .map { ($0.date, $0.odometer) }
-        let service = serviceEntries.lazy
-            .filter { $0.vehicleID == vehicleID && $0.recordID != recordID && $0.date <= date }
-            .compactMap { entry in entry.odometer.map { (entry.date, $0) } }
-        return (Array(fuel) + Array(service)).max { $0 < $1 }?.1
+        typealias Reading = (date: Date, odometer: Double, createdAt: Date, id: String)
+        var readings: [Reading] = fuelEntries
+            .filter { $0.vehicleID == vehicleID && $0.recordID != recordID }
+            .map { ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString) }
+        for entry in serviceEntries where entry.vehicleID == vehicleID && entry.recordID != recordID {
+            if let odometer = entry.odometer {
+                readings.append((entry.date, odometer, entry.createdAt, entry.recordID.uuidString))
+            }
+        }
+        if let vehicle = vehicles.first(where: { $0.recordID == vehicleID }), let odometer = vehicle.odometerReading {
+            // Without a date it cannot be called newer, so it counts only when nothing else does.
+            let day = vehicle.odometerReadingDate ?? .distantPast
+            readings.append((day, odometer, day, vehicle.recordID.uuidString))
+        }
+        return readings.filter { $0.date <= date }.max { $0 < $1 }?.odometer
     }
 
     private func evaluate(_ rule: MaintenanceRuleSnapshot, for vehicle: VehicleSnapshot) -> ReminderEvaluation {
@@ -113,9 +133,7 @@ final class AppViewModel {
             ),
             currentDate: now, currentOdometer: latestOdometer(vehicle.recordID),
             usesKilometers: vehicle.preset.distanceUnit == .kilometers,
-            thresholds: ReminderThresholds(
-                soonDays: soonDays, soonMiles: Double(soonMiles), soonKilometers: Double(soonKilometers)
-            )
+            thresholds: reminderThresholds
         )
     }
 
@@ -148,7 +166,7 @@ final class AppViewModel {
                 iCloudSyncEnabled = false
                 notice = AppNotice(
                     title: "Private Sync Is Off",
-                    message: "Sync could not start, so Glovebook opened the records on this device. \(Display.error(error))"
+                    message: String(localized: "Sync could not start, so Glovebook opened the records on this device. \(Display.error(error))")
                 )
             }
             #if DEBUG
@@ -162,11 +180,12 @@ final class AppViewModel {
             syncReminders()
         } catch {
             store = nil
-            phase = .failed("Nothing was deleted. \(Display.error(error))")
+            phase = .failed(String(localized: "Nothing was deleted. \(Display.error(error))"))
         }
     }
 
-    private func connect(iCloud: Bool) async throws {
+    /// Skip pruning while a sync change is still under way, when the store may not hold every record yet.
+    private func connect(iCloud: Bool, pruneOrphans: Bool = true) async throws {
         let inMemory = isDemo
         // Created off the main actor, so SwiftData work also runs off the main thread.
         let opened = try await Task.detached {
@@ -176,11 +195,11 @@ final class AppViewModel {
             let container = try GlovebookModelContainerFactory.makeContainer(iCloudEnabled: iCloud, inMemory: inMemory)
             return DataTransferActor(modelContainer: container, receiptsDirectory: receipts)
         }.value
-        apply(try await opened.loadSnapshot())
+        apply(try await opened.loadSnapshot(pruneOrphans: pruneOrphans))
         store = opened
     }
 
-    private func apply(_ snapshot: StoreSnapshot) {
+    func apply(_ snapshot: StoreSnapshot) {
         vehicles = snapshot.vehicles.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         fuelEntries = snapshot.fuelEntries
         serviceEntries = snapshot.serviceEntries
@@ -194,20 +213,23 @@ final class AppViewModel {
         await perform("Could Not Refresh") { self.apply(try await $0.loadSnapshot()) }
     }
 
-    /// Runs one store operation and shows any failure. Returns whether it worked.
-    @discardableResult
-    private func perform(
-        _ failureTitle: String, _ work: @MainActor (DataTransferActor) async throws -> Void
-    ) async -> Bool {
-        guard let store else {
-            notice = AppNotice(title: failureTitle, message: "Your log is not open yet. Try again in a moment.")
-            return false
-        }
+    /// Runs one store operation while the forms are locked.
+    func withStore<Value>(_ work: @MainActor (DataTransferActor) async throws -> Value) async throws -> Value {
+        guard let store else { throw StoreNotOpenError() }
         isBusy = true
         defer { isBusy = false }
+        let value = try await work(store)
+        syncReminders()
+        return value
+    }
+
+    /// Runs one store operation and shows any failure. Returns whether it worked.
+    @discardableResult
+    func perform(
+        _ failureTitle: LocalizedStringResource, _ work: @MainActor (DataTransferActor) async throws -> Void
+    ) async -> Bool {
         do {
-            try await work(store)
-            syncReminders()
+            try await withStore(work)
             return true
         } catch {
             notice = AppNotice(title: failureTitle, message: Display.error(error, vehicles: vehicles))
@@ -215,12 +237,15 @@ final class AppViewModel {
         }
     }
 
-    private func change(_ title: String, done: String?, _ work: @MainActor (DataTransferActor) async throws -> Void) async -> Bool {
+    private func change(
+        _ title: LocalizedStringResource, done: LocalizedStringResource,
+        _ work: @MainActor (DataTransferActor) async throws -> Void
+    ) async -> Bool {
         let worked = await perform(title) { store in
             try await work(store)
             self.apply(try await store.loadSnapshot())
         }
-        if worked, let done { toast = done }
+        if worked { toast = String(localized: done) }
         return worked
     }
 
@@ -228,59 +253,40 @@ final class AppViewModel {
 
     func submitFuel(_ entry: FuelEntrySnapshot, receipt: ReceiptEdit) async -> FuelSaveOutcome {
         guard let vehicle = vehicles.first(where: { $0.recordID == entry.vehicleID }) else {
-            return .failed("This vehicle no longer exists.")
+            return .failed(String(localized: "This vehicle no longer exists."))
         }
-        let unit = vehicle.preset.distanceUnit
-        let others = fuelEntries.filter { $0.vehicleID == entry.vehicleID && $0.recordID != entry.recordID }
-        let before = others.filter { $0.date <= entry.date }.max { ($0.date, $0.odometer) < ($1.date, $1.odometer) }
-        let after = others.filter { $0.date > entry.date }.min { ($0.date, $0.odometer) < ($1.date, $1.odometer) }
-        // The fuel chain decides efficiency; a service reading can still reveal a typo.
-        let readings = [before?.odometer, latestOdometer(entry.vehicleID, upTo: entry.date, excluding: entry.recordID)]
-
-        var message: String?
-        var isRollback = false
-        for previous in readings where message == nil {
-            let result = FuelCalculator.validateEntry(
-                odometer: entry.odometer, quantity: entry.quantity, totalCost: entry.totalCost,
-                previousOdometer: previous, distanceUnit: unit
-            )
-            switch result {
-            case .valid: break
-            case .hardError(let text): return .failed(text)
-            case .softWarning(let warnings):
-                isRollback = warnings.contains { if case .odometerDecreased = $0 { true } else { false } }
-                message = warnings.map { Display.warning($0, unit: unit) }.joined(separator: "\n")
-            }
-        }
-        if message == nil, let after, !after.rollbackApproved, after.odometer < entry.odometer {
-            isRollback = true
-            message = "Your next entry (\(after.date.formatted(date: .abbreviated, time: .omitted))) has a lower reading: "
-                + "\(Display.distance(after.odometer, unit)). Saving restarts the efficiency calculation there."
-        }
-        if let message {
-            pendingFuel = PendingFuelSave(entry: entry, receipt: receipt, message: message, isRollback: isRollback)
+        let check = FuelChainCheck(
+            entry: entry,
+            others: fuelEntries.filter { $0.vehicleID == entry.vehicleID && $0.recordID != entry.recordID },
+            latestReading: latestOdometer(entry.vehicleID, upTo: entry.date, excluding: entry.recordID),
+            unit: vehicle.preset.distanceUnit
+        )
+        if let problem = check.hardError { return .failed(problem) }
+        let pending = PendingFuelSave(
+            entry: entry, receipt: receipt, message: check.messages.joined(separator: "\n\n"),
+            approveCurrentRollback: check.approveCurrentRollback, followingEntryToApprove: check.followingEntryToApprove
+        )
+        guard check.messages.isEmpty else {
+            pendingFuel = pending
             return .needsConfirmation
         }
-        return await store(entry, receipt: receipt, rollbackApproved: false) ? .saved : .failed(nil)
+        return await confirm(pending) ? .saved : .failed(nil)
     }
 
-    /// Takes the entry as an argument, because the alert clears `pendingFuel` when it closes.
+    /// Saves the entry, and any approval that belongs on the next entry, as one step. Takes the entry as an
+    /// argument, because the alert clears `pendingFuel` when it closes.
     func confirm(_ pending: PendingFuelSave) async -> Bool {
         pendingFuel = nil
-        return await store(pending.entry, receipt: pending.receipt, rollbackApproved: pending.isRollback)
-    }
-
-    private func store(_ entry: FuelEntrySnapshot, receipt: ReceiptEdit, rollbackApproved: Bool) async -> Bool {
-        let isNew = !fuelEntries.contains { $0.recordID == entry.recordID }
-        let final = FuelEntrySnapshot(
-            recordID: entry.recordID, vehicleID: entry.vehicleID, date: entry.date, odometer: entry.odometer,
-            quantity: entry.quantity, totalCost: entry.totalCost, isFull: entry.isFull,
-            missedPrevious: entry.missedPrevious, rollbackApproved: rollbackApproved,
-            startSoCPercent: entry.startSoCPercent, endSoCPercent: entry.endSoCPercent, notes: entry.notes,
-            receiptFilename: entry.receiptFilename, createdAt: entry.createdAt, updatedAt: Date()
-        )
-        let saved = await change("Entry Not Saved", done: "Entry saved") {
-            _ = try await $0.saveFuelEntry(final, newReceiptRawData: receipt.newData, removeReceipt: receipt.remove)
+        let isNew = !fuelEntries.contains { $0.recordID == pending.entry.recordID }
+        var entries = [pending.entry.readyToSave(rollbackApproved: pending.approveCurrentRollback, receipt: pending.receipt)]
+        // Uses the copy on screen now, in case a sync changed it while the alert was open.
+        if let id = pending.followingEntryToApprove?.recordID, let following = fuelEntries.first(where: { $0.recordID == id }) {
+            entries.append(following.readyToSave(rollbackApproved: true, receipt: ReceiptEdit()))
+        }
+        let saved = await change("Entry Not Saved", done: "Entry saved") { [entries] in
+            _ = try await $0.saveFuelEntries(
+                entries, primaryNewReceiptRawData: pending.receipt.newData, primaryRemoveReceipt: pending.receipt.remove
+            )
         }
         if saved && isNew { scheduleReviewCheck() }
         return saved
@@ -323,125 +329,12 @@ final class AppViewModel {
         await change("Vehicle Not Deleted", done: "Vehicle deleted") { try await $0.deleteVehicle(recordID: id) }
     }
 
-    func receiptImage(_ filename: String) async throws -> UIImage {
-        guard let store else { throw CocoaError(.fileReadUnknown) }
-        return try await ReceiptThumbnail.decode(try await store.loadReceiptImageData(filename: filename))
-    }
-
-    // MARK: CSV
-
-    func importCSV(
-        from result: Result<URL, any Error>, into vehicle: VehicleSnapshot, preset: CSVImportPreset, priceMode: CSVPriceColumnMode
-    ) async -> CSVImportSummary {
-        var summary = CSVImportSummary()
-        do {
-            let url = try result.get()
-            let parsed = try await Task.detached {
-                try CSVEngine.importFuelCSV(Self.readText(url), preset: preset, priceColumnMode: priceMode)
-            }.value
-            summary.rowErrors = parsed.rowErrors
-            let known = Set(fuelEntries.filter { $0.vehicleID == vehicle.recordID }.map {
-                ImportKey(date: $0.date, odometer: $0.odometer, quantity: $0.quantity, cost: $0.totalCost)
-            })
-            let rows = parsed.rows.filter {
-                !known.contains(ImportKey(date: $0.date, odometer: $0.odometer, quantity: $0.quantity, cost: $0.totalCost))
-            }
-            summary.duplicateCount = parsed.rows.count - rows.count
-            guard !rows.isEmpty else { return summary }
-            guard let store else { throw CocoaError(.fileWriteUnknown) }
-            isBusy = true
-            defer { isBusy = false }
-            summary.importedCount = try await store.importFuelRows(rows, intoVehicleID: vehicle.recordID)
-            apply(try await store.loadSnapshot())
-            syncReminders()
-        } catch CocoaError.userCancelled {
-            return summary
-        } catch {
-            summary.failure = Display.error(error, vehicles: vehicles)
+    /// Saves a reading on its own, so distance reminders stay right without a made-up fill-up or service.
+    func updateOdometer(_ vehicleID: UUID, reading: Double, date: Date) async -> Bool {
+        guard let vehicle = vehicles.first(where: { $0.recordID == vehicleID }) else { return false }
+        return await change("Odometer Not Saved", done: "Odometer updated") {
+            try await $0.saveVehicle(vehicle.with(odometerReading: reading, on: date))
         }
-        return summary
-    }
-
-    private struct ImportKey: Hashable {
-        let day: Date
-        let odometer, quantity: Double
-        let cost: Decimal
-
-        init(date: Date, odometer: Double, quantity: Double, cost: Decimal) {
-            (self.day, self.odometer) = (Calendar.current.startOfDay(for: date), odometer)
-            (self.quantity, self.cost) = (quantity, cost)
-        }
-    }
-
-    private nonisolated static func readText(_ url: URL) throws -> String {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        if data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff]),
-           let text = String(data: data, encoding: .utf16) { return text }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
-        }
-        return text
-    }
-
-    func exportCSV() {
-        guard let vehicle = activeVehicle else { return }
-        let rows = activeFuel.sorted { ($0.date, $0.odometer) < ($1.date, $1.odometer) }.map {
-            CSVFuelRow(
-                date: $0.date, odometer: $0.odometer, quantity: $0.quantity, totalCost: $0.totalCost,
-                isFull: $0.isFull, missedPrevious: $0.missedPrevious, notes: $0.notes, receiptFilename: $0.receiptFilename
-            )
-        }
-        csvExport = ExportRequest(
-            document: CSVExportDocument(csvText: CSVEngine.exportFuelCSV(rows)), filename: "Glovebook \(vehicle.name)"
-        )
-    }
-
-    // MARK: Backup
-
-    func exportBackup() async {
-        await perform("Backup Not Created") {
-            let package = try await $0.exportBackupPackage()
-            let day = self.now.formatted(.iso8601.year().month().day())
-            self.backupExport = ExportRequest(document: GlovebookBackupDocument(package: package), filename: "Glovebook \(day)")
-        }
-    }
-
-    func finishExport(_ result: Result<URL, any Error>, message: String) {
-        switch result {
-        case .success: toast = message
-        case .failure(CocoaError.userCancelled): break
-        case .failure(let error): notice = AppNotice(title: "File Not Saved", message: Display.error(error, vehicles: vehicles))
-        }
-    }
-
-    func previewBackup(_ result: Result<URL, any Error>) async {
-        if case .failure(CocoaError.userCancelled) = result { return }
-        await perform("Backup Could Not Be Opened") { store in
-            let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            self.activeSheet = .restore(try await store.inspectBackupPackage(at: url))
-        }
-    }
-
-    func restore(_ preview: BackupPreviewSummary, strategy: BackupMergeStrategy) async -> Bool {
-        let restored = await perform("Backup Not Restored") {
-            self.apply(try await $0.restoreBackup(incoming: preview.payload, strategy: strategy))
-        }
-        if restored { toast = strategy == .replaceAll ? "Log replaced from backup" : "Backup merged" }
-        return restored
-    }
-
-    // MARK: Resale binder
-
-    func renderBinder(_ vehicleID: UUID, toggles: BinderToggles) async throws -> Data {
-        guard let store else { throw CocoaError(.fileReadUnknown) }
-        return try await store.renderResaleBinderPDF(vehicleID: vehicleID, options: ResaleBinderOptions(
-            includeVIN: toggles.vin, includeLicensePlate: toggles.licensePlate,
-            includeReceiptThumbnails: toggles.receipts, currencyCode: currencyCode
-        ))
     }
 
     func binderExported() {
@@ -466,14 +359,15 @@ final class AppViewModel {
         do {
             try await reopen(iCloud: enabled, keeping: payload)
             iCloudSyncEnabled = enabled
-            toast = enabled ? "Private Sync is on" : "Private Sync is off"
+            toast = enabled ? String(localized: "Private Sync is on") : String(localized: "Private Sync is off")
         } catch {
             let reason = Display.error(error, vehicles: vehicles)
             do {
                 try await reopen(iCloud: previous, keeping: payload)
-                notice = AppNotice(title: "Private Sync Not Changed", message: "Your records are unchanged. \(reason)")
+                notice = AppNotice(title: "Private Sync Not Changed", message: String(localized: "Your records are unchanged. \(reason)"))
             } catch {
-                phase = .failed("Private Sync could not change, and the log did not reopen. \(Display.error(error, vehicles: vehicles))")
+                let problem = Display.error(error, vehicles: vehicles)
+                phase = .failed(String(localized: "Private Sync could not change, and the log did not reopen. \(problem)"))
             }
         }
         syncReminders()
@@ -481,15 +375,18 @@ final class AppViewModel {
 
     private func reopen(iCloud: Bool, keeping payload: BackupPayload) async throws {
         store = nil
-        try await connect(iCloud: iCloud)
+        try await connect(iCloud: iCloud, pruneOrphans: false)
         guard let store else { throw CocoaError(.fileReadUnknown) }
         apply(try await store.restoreBackup(incoming: payload, strategy: .mergeByRecordID))
     }
 
     func setLocalReminders(_ enabled: Bool) async {
+        // A demo run must never ask for a real permission.
+        if isDemo { return localRemindersEnabled = enabled }
         if enabled, !(await ReminderNotificationScheduler.requestAuthorization()) {
             notice = AppNotice(
-                title: "Notifications Are Off", message: "Allow notifications for Glovebook in the Settings app, then turn this on again."
+                title: "Notifications Are Off",
+                message: String(localized: "Allow notifications for Glovebook in the Settings app, then turn this on again.")
             )
             return
         }
@@ -522,6 +419,7 @@ final class AppViewModel {
     }
 
     private func requestReviewIfEligible() async {
+        #if os(iOS)
         #if DEBUG
         let isDebug = true
         #else
@@ -546,6 +444,7 @@ final class AppViewModel {
         else { return }
         AppStore.requestReview(in: scene)
         hasPromptedForReview = true
+        #endif
     }
 
     #if DEBUG

@@ -5,11 +5,13 @@ import GlovebookCore
 import ImageIO
 
 public struct ResaleBinderOptions: Sendable, Equatable {
-    public var includeVIN, includeLicensePlate, includeReceiptThumbnails: Bool
+    public var includeVIN, includeLicensePlate: Bool
+    /// Photos are not redacted, and an invoice often shows the VIN, plate, name, or address in print.
+    public var includeReceiptThumbnails: Bool
     public var currencyCode: String
 
     public init(
-        includeVIN: Bool = false, includeLicensePlate: Bool = false, includeReceiptThumbnails: Bool = true,
+        includeVIN: Bool = false, includeLicensePlate: Bool = false, includeReceiptThumbnails: Bool = false,
         currencyCode: String = "USD"
     ) {
         (self.includeVIN, self.includeLicensePlate) = (includeVIN, includeLicensePlate)
@@ -25,14 +27,17 @@ public struct ResaleBinderInput: Sendable, Equatable {
     /// JPEG bytes keyed by bare receipt filename.
     public let receiptBlobs: [String: Data]
     public let generatedAt: Date
+    public let reminderThresholds: ReminderThresholds
 
     public init(
         vehicle: VehicleSnapshot, fuelEntries: [FuelEntrySnapshot] = [],
         serviceEntries: [ServiceEntrySnapshot] = [], maintenanceRules: [MaintenanceRuleSnapshot] = [],
-        receiptBlobs: [String: Data] = [:], generatedAt: Date = Date()
+        receiptBlobs: [String: Data] = [:], generatedAt: Date = Date(),
+        reminderThresholds: ReminderThresholds = ReminderThresholds()
     ) {
         (self.vehicle, self.fuelEntries, self.serviceEntries) = (vehicle, fuelEntries, serviceEntries)
         (self.maintenanceRules, self.receiptBlobs, self.generatedAt) = (maintenanceRules, receiptBlobs, generatedAt)
+        self.reminderThresholds = reminderThresholds
     }
 }
 
@@ -54,22 +59,45 @@ public enum ResaleBinderPDFRenderer: Sendable {
         BinderComposer(input: input, options: options, units: units, canvas: canvas).compose()
         return canvas.finish()
     }
+
+    /// A name for the exported file, without an extension. The owner may have typed the VIN or plate into the
+    /// vehicle name, so the name is used only when both are shown.
+    public static func safeFilename(for vehicle: VehicleSnapshot, options: ResaleBinderOptions) -> String {
+        let fallback = "Vehicle Service Binder"
+        guard options.includeVIN, options.includeLicensePlate else { return fallback }
+        let forbidden = CharacterSet(charactersIn: #"/\:*?"<>|"#).union(.controlCharacters).union(.newlines)
+        var name = vehicle.name.components(separatedBy: forbidden).joined(separator: " ")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // Leading dots hide a file, and most disks allow 255 bytes for a name.
+        name = String(name.drop { $0 == "." || $0 == " " })
+        while name.utf8.count > 180 { name.removeLast() }
+        name = name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? fallback : "\(name) Service Binder"
+    }
 }
 
 /// Removes a hidden VIN or plate from text the owner typed, such as a service note that repeats it.
 private struct BinderRedactor {
     private let expressions: [NSRegularExpression]
-    init(hiding values: [String?]) {
-        expressions = values.compactMap { value in
-            let characters = (value ?? "").filter { $0.isLetter || $0.isNumber }
+
+    init(hidingVIN vin: String?, licensePlate: String?) {
+        let (vin, plate) = (Self.lettersAndDigits(vin), Self.lettersAndDigits(licensePlate))
+        // A very short plate must stand alone, or it would also match inside ordinary words.
+        var hidden = [vin, plate].map { ($0, $0.count < 5) }
+        // Repair shops often write only the last 8 characters of a VIN.
+        if vin.count == 17, vin.allSatisfy(\.isASCII) { hidden.append((Array(vin.suffix(8)), true)) }
+        expressions = hidden.compactMap { characters, standsAlone in
             guard !characters.isEmpty else { return nil }
-            // Spaces and dashes may be typed differently each time, so allow them between any two characters.
+            // Spaces and dashes may be typed differently each time, so allow any number between two characters.
             let body = characters.map { NSRegularExpression.escapedPattern(for: String($0)) }
-                .joined(separator: #"[^\p{L}\p{N}]{0,3}"#)
-            // A very short plate must stand alone, or it would also match inside ordinary words.
-            let pattern = characters.count < 5 ? #"(?<![\p{L}\p{N}])\#(body)(?![\p{L}\p{N}])"# : body
+                .joined(separator: #"[^\p{L}\p{N}]*"#)
+            let pattern = standsAlone ? #"(?<![\p{L}\p{N}])\#(body)(?![\p{L}\p{N}])"# : body
             return try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
         }
+    }
+
+    private static func lettersAndDigits(_ value: String?) -> [Character] {
+        Array((value ?? "").filter { $0.isLetter || $0.isNumber })
     }
 
     func clean(_ text: String) -> String {
@@ -104,9 +132,10 @@ private struct BinderComposer {
     init(input: ResaleBinderInput, options: ResaleBinderOptions, units: UnitPreset, canvas: BinderCanvas) {
         (self.input, self.options, self.units, self.canvas) = (input, options, units, canvas)
         let (vehicle, specs) = (input.vehicle, input.vehicle.specs)
-        redactor = BinderRedactor(hiding: [
-            options.includeVIN ? nil : specs.vin, options.includeLicensePlate ? nil : specs.licensePlate,
-        ])
+        redactor = BinderRedactor(
+            hidingVIN: options.includeVIN ? nil : specs.vin,
+            licensePlate: options.includeLicensePlate ? nil : specs.licensePlate
+        )
         fuel = input.fuelEntries.filter { $0.vehicleID == vehicle.recordID }
         services = input.serviceEntries.filter { $0.vehicleID == vehicle.recordID }.sorted {
             ($0.date, $0.createdAt, $0.recordID.uuidString) < ($1.date, $1.createdAt, $1.recordID.uuidString)
@@ -209,7 +238,7 @@ private struct BinderComposer {
             )
             let result = MaintenanceReminderEvaluator.evaluate(
                 schedule, currentDate: input.generatedAt, currentOdometer: latestOdometer,
-                usesKilometers: units.distanceUnit == .kilometers
+                usesKilometers: units.distanceUnit == .kilometers, thresholds: input.reminderThresholds
             )
             let months = rule.intervalMonths.map { $0 == 1 ? "1 month" : "\($0) months" }
             let interval = joined([months, rule.intervalDistance.map(distance)], by: " or ")
@@ -266,10 +295,18 @@ private struct BinderComposer {
         canvas.text("Receipt image not available.", style: .detail, x: 166, width: 262)
     }
 
+    /// Uses the same order as the rest of the app: date, then odometer, then when the record was made.
     private var latestOdometer: Double? {
-        let readings = fuel.map { ($0.date, $0.createdAt, $0.odometer) }
-            + services.compactMap { entry in entry.odometer.map { (entry.date, entry.createdAt, $0) } }
-        return readings.max { $0 < $1 }?.2
+        let vehicle = input.vehicle
+        var readings = fuel.map { ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString) }
+        readings += services.compactMap { entry in
+            entry.odometer.map { (entry.date, $0, entry.createdAt, entry.recordID.uuidString) }
+        }
+        if let odometer = vehicle.odometerReading {
+            let date = vehicle.odometerReadingDate ?? vehicle.updatedAt
+            readings.append((date, odometer, vehicle.updatedAt, vehicle.recordID.uuidString))
+        }
+        return readings.max { $0 < $1 }?.1
     }
 
     /// Text the owner typed, with hidden values removed. Nil when nothing is left to show.

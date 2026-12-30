@@ -365,11 +365,14 @@ public enum CSVEngine: Sendable {
     ///   - priceColumnMode: Meaning of a bare `price` column. Explicit total and unit-price columns win over it.
     ///   - stripFormulaPrefix: Whether to remove the `'` that `serialize` adds to formula-like text. By default
     ///     only a file with Glovebook's own export header is treated that way, so other files keep their text.
+    ///   - defaultTimeZone: Where dates and times without a UTC offset were written. A date alone becomes noon
+    ///     there, so it stays on the same calendar day. In GMT it stays midnight, as in Glovebook's own exports.
     public static func importFuelCSV(
         _ text: String,
         preset: CSVImportPreset,
         priceColumnMode: CSVPriceColumnMode = .requireExplicit,
-        stripFormulaPrefix: Bool? = nil
+        stripFormulaPrefix: Bool? = nil,
+        defaultTimeZone: TimeZone = .gmt
     ) throws -> CSVImportResult {
         let records = try parseRecords(text)
         guard let header = records.first else {
@@ -385,7 +388,8 @@ public enum CSVEngine: Sendable {
             do {
                 rows.append(try fuelRow(
                     record, columns: columns, columnCount: header.fields.count,
-                    priceColumnMode: priceColumnMode, stripsFormulaPrefix: shouldStripFormulaPrefix
+                    priceColumnMode: priceColumnMode, stripsFormulaPrefix: shouldStripFormulaPrefix,
+                    timeZone: defaultTimeZone
                 ))
             } catch let error as CSVParseError {
                 rowErrors.append(error)
@@ -399,7 +403,8 @@ public enum CSVEngine: Sendable {
         columns: ColumnMap,
         columnCount: Int,
         priceColumnMode: CSVPriceColumnMode,
-        stripsFormulaPrefix: Bool
+        stripsFormulaPrefix: Bool,
+        timeZone: TimeZone
     ) throws -> CSVFuelRow {
         func fail(_ message: String) -> CSVParseError {
             CSVParseError(line: record.line, message: message)
@@ -463,7 +468,7 @@ public enum CSVEngine: Sendable {
         }
 
         let dateText = try required(columns.date, "date")
-        guard let date = parseDate(dateText) else { throw fail("Invalid date: \(dateText).") }
+        guard let date = parseDate(dateText, in: timeZone) else { throw fail("Invalid date: \(dateText).") }
 
         let odometerText = try required(columns.odometer, "odometer")
         guard let odometer = parseDouble(odometerText, allowsGrouping: true), odometer >= 0 else {
@@ -505,12 +510,15 @@ public enum CSVEngine: Sendable {
     // MARK: - Fuel export
 
     /// Writes rows that `importFuelCSV(_:preset: .generic)` reads back unchanged, given valid receipt names.
-    public static func exportFuelCSV(_ rows: [CSVFuelRow]) -> String {
+    ///
+    /// Midnight UTC is written as a date alone, which reads back exactly only in GMT. Set `alwaysIncludesTime`
+    /// for a file that may be imported with a local `defaultTimeZone`.
+    public static func exportFuelCSV(_ rows: [CSVFuelRow], alwaysIncludesTime: Bool = false) -> String {
         serialize(
             headers: glovebookExportHeaders,
             rows: rows.map { row in
                 [
-                    formatDate(row.date),
+                    formatDate(row.date, alwaysIncludesTime: alwaysIncludesTime),
                     formatDouble(row.odometer),
                     formatDouble(row.quantity),
                     row.totalCost.description,
@@ -576,16 +584,16 @@ public enum CSVEngine: Sendable {
 
     // MARK: - Dates
 
-    private static var utcCalendar: Calendar {
+    private static func calendar(in timeZone: TimeZone) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "en_US_POSIX")
-        calendar.timeZone = .gmt
+        calendar.timeZone = timeZone
         return calendar
     }
 
     /// Reads `yyyy-MM-dd` or `MM/dd/yyyy` (also Fuelly's `M/d/yy`), with an optional ISO-8601 time.
-    /// Text without a UTC offset is read as UTC.
-    private static func parseDate(_ value: String) -> Date? {
+    /// Text without a UTC offset is read in `timeZone`.
+    private static func parseDate(_ value: String, in timeZone: TimeZone) -> Date? {
         let year: Int?, month: Int?, day: Int?
         let time: Substring?
         if let match = value.wholeMatch(of: #/([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[T ](.+))?/#) {
@@ -601,9 +609,11 @@ public enum CSVEngine: Sendable {
         }
         guard let year, year >= 1900 else { return nil }
 
-        var components = DateComponents(year: year, month: month, day: day, hour: 0, minute: 0, second: 0)
+        // Noon keeps a date alone on its own day, even if the device later moves a few time zones away.
+        let defaultHour = timeZone == .gmt ? 0 : 12
+        var components = DateComponents(year: year, month: month, day: day, hour: defaultHour, minute: 0, second: 0)
         var fraction = 0.0
-        var offset = 0
+        var offset: Int?
         if let time {
             guard let match = time.wholeMatch(
                 of: #/([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?\s*([Zz]|[+\-][0-9]{2}:?[0-9]{2})?/#
@@ -612,7 +622,9 @@ public enum CSVEngine: Sendable {
             components.minute = Int(match.2)
             components.second = match.3.flatMap { Int($0) } ?? 0
             fraction = match.4.flatMap { Double("0.\($0)") } ?? 0
-            if let zone = match.5, zone.lowercased() != "z" {
+            if match.5?.lowercased() == "z" {
+                offset = 0
+            } else if let zone = match.5 {
                 let digits = zone.filter(\.isNumber)
                 guard let hours = Int(digits.prefix(2)), let minutes = Int(digits.suffix(2)),
                       hours <= 14, minutes < 60 else { return nil }
@@ -621,14 +633,17 @@ public enum CSVEngine: Sendable {
         }
 
         // `isValidDate` rejects impossible values such as Feb 30 or 25:00 instead of rolling them over.
-        let calendar = utcCalendar
-        guard components.isValidDate(in: calendar), let base = calendar.date(from: components) else { return nil }
-        return Date(timeIntervalSinceReferenceDate: base.timeIntervalSinceReferenceDate - Double(offset) + fraction)
+        // Checked in UTC, because a real local time can fall in the hour that daylight saving skips.
+        guard components.isValidDate(in: calendar(in: .gmt)),
+              let base = calendar(in: offset == nil ? timeZone : .gmt).date(from: components) else { return nil }
+        return Date(
+            timeIntervalSinceReferenceDate: base.timeIntervalSinceReferenceDate - Double(offset ?? 0) + fraction
+        )
     }
 
-    /// Writes `yyyy-MM-dd` for midnight UTC, otherwise ISO-8601 in UTC with up to nine fraction digits,
+    /// Writes `yyyy-MM-dd` for midnight UTC unless asked not to, otherwise ISO-8601 in UTC with up to nine fraction digits,
     /// which is finer than `Date` can store for present-day values.
-    private static func formatDate(_ date: Date) -> String {
+    private static func formatDate(_ date: Date, alwaysIncludesTime: Bool) -> String {
         let interval = date.timeIntervalSinceReferenceDate
         guard interval.isFinite else { return "" }
         var wholeSeconds = interval.rounded(.down)
@@ -638,7 +653,7 @@ public enum CSVEngine: Sendable {
             nanoseconds = 0
         }
 
-        let parts = utcCalendar.dateComponents(
+        let parts = calendar(in: .gmt).dateComponents(
             [.year, .month, .day, .hour, .minute, .second],
             from: Date(timeIntervalSinceReferenceDate: wholeSeconds)
         )
@@ -647,7 +662,7 @@ public enum CSVEngine: Sendable {
             return String(repeating: "0", count: max(0, width - digits.count)) + digits
         }
         let day = "\(padded(parts.year, 4))-\(padded(parts.month, 2))-\(padded(parts.day, 2))"
-        if parts.hour == 0, parts.minute == 0, parts.second == 0, nanoseconds == 0 { return day }
+        if !alwaysIncludesTime, parts.hour == 0, parts.minute == 0, parts.second == 0, nanoseconds == 0 { return day }
 
         let fraction = nanoseconds == 0 ? "" : "." + padded(nanoseconds, 9)
         return "\(day)T\(padded(parts.hour, 2)):\(padded(parts.minute, 2)):\(padded(parts.second, 2))\(fraction)Z"

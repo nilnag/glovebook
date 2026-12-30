@@ -23,4 +23,4 @@
 ## Screenshot Rules
 
 - Export all screenshots as **opaque sRGB PNGs (`hasAlpha: no`)** — flatten simulator captures before uploading.
-- Never display `$0.99` or any currency price inside screenshots.
+- Never display app purchase prices (such as $0.99) inside screenshots.

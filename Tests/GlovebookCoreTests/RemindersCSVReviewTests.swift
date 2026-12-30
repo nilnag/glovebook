@@ -302,10 +302,11 @@ final class CSVParserTests: XCTestCase {
 
 final class FuelCSVTests: XCTestCase {
     private func importOne(
-        _ text: String, _ preset: CSVImportPreset, price: CSVPriceColumnMode = .requireExplicit, strip: Bool? = nil
+        _ text: String, _ preset: CSVImportPreset, price: CSVPriceColumnMode = .requireExplicit, strip: Bool? = nil,
+        zone: TimeZone = .gmt
     ) throws -> CSVFuelRow {
         let result = try CSVEngine.importFuelCSV(
-            text, preset: preset, priceColumnMode: price, stripFormulaPrefix: strip
+            text, preset: preset, priceColumnMode: price, stripFormulaPrefix: strip, defaultTimeZone: zone
         )
         XCTAssertEqual(result.rowErrors, [])
         XCTAssertEqual(result.rows.count, 1)
@@ -432,6 +433,53 @@ final class FuelCSVTests: XCTestCase {
             XCTAssertEqual(result.rows.first?.date, expected, text)
             XCTAssertEqual(result.rowErrors.map(\.line), expected == nil ? [2] : [], text)
         }
+    }
+
+    func testDatesWithoutAnOffsetUseTheGivenTimeZone() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let cases: [(String, TimeZone, Date)] = [
+            // A date alone is noon on that local day, on both sides of UTC and of the new year.
+            ("2026-01-01", newYork, day(2026, 1, 1, hour: 17)),
+            ("2026-01-01", tokyo, day(2026, 1, 1, hour: 3)),
+            ("01/01/2026", tokyo, day(2026, 1, 1, hour: 3)),
+            ("12/31/25", newYork, day(2025, 12, 31, hour: 17)),
+            ("2026-01-01", .gmt, day(2026, 1, 1)),
+            ("2025-03-04 01:02", newYork, day(2025, 3, 4, hour: 6, minute: 2)),
+            ("2025-03-04 01:02", tokyo, day(2025, 3, 3, hour: 16, minute: 2)),
+            ("2025-07-04 01:02", newYork, day(2025, 7, 4, hour: 5, minute: 2)),
+            // Daylight saving skips 2:30 on this day, so the clock had moved on to 3:30.
+            ("2025-03-09 02:30", newYork, day(2025, 3, 9, hour: 7, minute: 30)),
+        ]
+        for (text, zone, expected) in cases {
+            let row = try importOne("date,odometer,quantity,cost\n\(text),1,1,1\n", .generic, zone: zone)
+            XCTAssertEqual(row.date, expected, "\(text) \(zone.identifier)")
+            guard !text.contains(":") else { continue }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let local = calendar.dateComponents([.year, .month, .day], from: row.date)
+            XCTAssertEqual(
+                [local.year, local.month, local.day], text.hasPrefix("12") ? [2025, 12, 31] : [2026, 1, 1], text
+            )
+        }
+        for (text, expected) in [
+            ("2026-01-01T00:00:00Z", day(2026, 1, 1)), ("2026-01-01T00:00:00-05:00", day(2026, 1, 1, hour: 5)),
+            ("2026-01-01T00:00:00+0530", day(2025, 12, 31, hour: 18, minute: 30)),
+        ] {
+            for zone in [newYork, tokyo, .gmt] {
+                let row = try importOne("date,odometer,quantity,cost\n\(text),1,1,1\n", .generic, zone: zone)
+                XCTAssertEqual(row.date, expected, "\(text) \(zone.identifier)")
+            }
+        }
+    }
+
+    func testExportWithTimesReadsBackExactlyInAnyTimeZone() throws {
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        // 7 p.m. on New Year's Eve in New York is midnight UTC on New Year's Day.
+        let row = CSVFuelRow(date: day(2026, 1, 1), odometer: 1, quantity: 1, totalCost: 1)
+        let csv = CSVEngine.exportFuelCSV([row], alwaysIncludesTime: true)
+        XCTAssertTrue(csv.contains("2026-01-01T00:00:00Z"))
+        XCTAssertEqual(try importOne(csv, .generic, zone: newYork), row)
     }
 
     func testBadRowsReportExactLinesAndKeepGoodRows() throws {

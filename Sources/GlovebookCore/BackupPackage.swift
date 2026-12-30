@@ -29,6 +29,7 @@ fileprivate protocol BackupRecord: Codable, Equatable, Sendable {
 
 fileprivate protocol ReceiptRecord: BackupRecord {
     var receiptFilename: String? { get set }
+    var receiptExplicitlyRemoved: Bool { get }
 }
 
 extension KeyedDecodingContainer {
@@ -64,15 +65,20 @@ public struct VehicleSnapshot: Sendable, Equatable, Codable, BackupRecord {
     public let make, model: String?
     public let isBEV: Bool
     public let specs: GloveboxSpecs
+    /// A reading typed in on its own, without a fill-up or service. Uses the vehicle's distance unit.
+    public let odometerReading: Double?
+    public let odometerReadingDate: Date?
     public let updatedAt: Date
 
     public init(
         recordID: UUID, name: String, year: Int? = nil, make: String? = nil, model: String? = nil,
-        isBEV: Bool = false, unitPresetRaw: String, specs: GloveboxSpecs = GloveboxSpecs(), updatedAt: Date
+        isBEV: Bool = false, unitPresetRaw: String, specs: GloveboxSpecs = GloveboxSpecs(),
+        odometerReading: Double? = nil, odometerReadingDate: Date? = nil, updatedAt: Date
     ) {
         (self.recordID, self.name, self.year) = (recordID, name, year)
         (self.make, self.model, self.isBEV) = (make, model, isBEV)
         (self.unitPresetRaw, self.specs, self.updatedAt) = (unitPresetRaw, specs, updatedAt)
+        (self.odometerReading, self.odometerReadingDate) = (odometerReading, odometerReadingDate)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -80,13 +86,19 @@ public struct VehicleSnapshot: Sendable, Equatable, Codable, BackupRecord {
         try self.init(
             recordID: c.value(.recordID), name: c.value(.name), year: c.optional(.year),
             make: c.optional(.make), model: c.optional(.model), isBEV: c.value(.isBEV),
-            unitPresetRaw: c.value(.unitPresetRaw), specs: c.value(.specs), updatedAt: c.value(.updatedAt)
+            unitPresetRaw: c.value(.unitPresetRaw), specs: c.value(.specs),
+            odometerReading: c.optional(.odometerReading), odometerReadingDate: c.optional(.odometerReadingDate),
+            updatedAt: c.value(.updatedAt)
         )
         try validate()
     }
 
     fileprivate func validate() throws {
-        try BackupValueCheck.check("vehicle", dates: ["updatedAt": updatedAt])
+        try BackupValueCheck.check(
+            "vehicle", dates: ["odometerReadingDate": odometerReadingDate, "updatedAt": updatedAt],
+            numbers: ["odometerReading": odometerReading]
+        )
+        if let odometerReading, odometerReading < 0 { throw BackupValidationError.invalidValue("vehicle.odometerReading") }
         guard try unitPreset().isBEV == isBEV else { throw BackupValidationError.invalidValue("vehicle.isBEV") }
     }
 
@@ -107,18 +119,21 @@ public struct FuelEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord {
     public let startSoCPercent, endSoCPercent: Double?
     public let notes: String
     public fileprivate(set) var receiptFilename: String?
+    /// True after the owner removed the photo. A missing name alone may only mean the photo is on another device.
+    public let receiptExplicitlyRemoved: Bool
 
     public init(
         recordID: UUID, vehicleID: UUID, date: Date, odometer: Double, quantity: Double, totalCost: Decimal,
         isFull: Bool = true, missedPrevious: Bool = false, rollbackApproved: Bool = false,
         startSoCPercent: Double? = nil, endSoCPercent: Double? = nil, notes: String = "",
-        receiptFilename: String? = nil, createdAt: Date, updatedAt: Date
+        receiptFilename: String? = nil, receiptExplicitlyRemoved: Bool = false, createdAt: Date, updatedAt: Date
     ) {
         (self.recordID, self.vehicleID, self.date) = (recordID, vehicleID, date)
         (self.odometer, self.quantity, self.totalCost) = (odometer, quantity, totalCost)
         (self.isFull, self.missedPrevious, self.rollbackApproved) = (isFull, missedPrevious, rollbackApproved)
         (self.startSoCPercent, self.endSoCPercent, self.notes) = (startSoCPercent, endSoCPercent, notes)
         (self.receiptFilename, self.createdAt, self.updatedAt) = (receiptFilename, createdAt, updatedAt)
+        self.receiptExplicitlyRemoved = receiptExplicitlyRemoved && receiptFilename == nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -129,8 +144,9 @@ public struct FuelEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord {
             isFull: c.value(.isFull), missedPrevious: c.value(.missedPrevious),
             rollbackApproved: c.value(.rollbackApproved), startSoCPercent: c.optional(.startSoCPercent),
             endSoCPercent: c.optional(.endSoCPercent), notes: c.value(.notes),
-            receiptFilename: c.optional(.receiptFilename), createdAt: c.value(.createdAt),
-            updatedAt: c.value(.updatedAt)
+            receiptFilename: c.optional(.receiptFilename),
+            receiptExplicitlyRemoved: c.optional(.receiptExplicitlyRemoved) ?? false,
+            createdAt: c.value(.createdAt), updatedAt: c.value(.updatedAt)
         )
         try validate()
     }
@@ -158,19 +174,22 @@ public struct ServiceEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord 
     public let isDIY: Bool
     public let shopName: String?
     public fileprivate(set) var receiptFilename: String?
+    /// True after the owner removed the photo. A missing name alone may only mean the photo is on another device.
+    public let receiptExplicitlyRemoved: Bool
     public let partsCost, laborCost, totalCost: Decimal
 
     public init(
         recordID: UUID, vehicleID: UUID, date: Date, odometer: Double? = nil, category: ServiceCategory,
         title: String, isDIY: Bool = false, shopName: String? = nil, partsCost: Decimal = 0,
         laborCost: Decimal = 0, totalCost: Decimal, notes: String = "", receiptFilename: String? = nil,
-        createdAt: Date, updatedAt: Date
+        receiptExplicitlyRemoved: Bool = false, createdAt: Date, updatedAt: Date
     ) {
         (self.recordID, self.vehicleID, self.date) = (recordID, vehicleID, date)
         (self.odometer, self.category, self.title) = (odometer, category, title)
         (self.isDIY, self.shopName, self.partsCost) = (isDIY, shopName, partsCost)
         (self.laborCost, self.totalCost, self.notes) = (laborCost, totalCost, notes)
         (self.receiptFilename, self.createdAt, self.updatedAt) = (receiptFilename, createdAt, updatedAt)
+        self.receiptExplicitlyRemoved = receiptExplicitlyRemoved && receiptFilename == nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -180,8 +199,9 @@ public struct ServiceEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord 
             odometer: c.optional(.odometer), category: c.value(.category), title: c.value(.title),
             isDIY: c.value(.isDIY), shopName: c.optional(.shopName), partsCost: c.value(.partsCost),
             laborCost: c.value(.laborCost), totalCost: c.value(.totalCost), notes: c.value(.notes),
-            receiptFilename: c.optional(.receiptFilename), createdAt: c.value(.createdAt),
-            updatedAt: c.value(.updatedAt)
+            receiptFilename: c.optional(.receiptFilename),
+            receiptExplicitlyRemoved: c.optional(.receiptExplicitlyRemoved) ?? false,
+            createdAt: c.value(.createdAt), updatedAt: c.value(.updatedAt)
         )
         try validate()
     }
@@ -332,13 +352,7 @@ public enum BackupPackageCodec: Sendable {
     public static func decode(files: [String: Data]) throws -> (manifest: BackupManifest, payload: BackupPayload) {
         for path in files.keys.sorted() { try checkPath(path) }
         guard let manifestData = files[manifestPath] else { throw BackupValidationError.missingFile(manifestPath) }
-        // Read the version alone first, so a newer layout reports its version instead of a decoding error.
-        let version = try decodeJSON(VersionProbe.self, from: manifestData, path: manifestPath).formatVersion
-        guard version == BackupManifest.currentFormatVersion else {
-            throw BackupValidationError.unsupportedFormatVersion(version)
-        }
-        let manifest = try decodeJSON(BackupManifest.self, from: manifestData, path: manifestPath)
-        try BackupValueCheck.date(manifest.exportedAt, "manifest.exportedAt")
+        let manifest = try decodeManifest(manifestData)
         try verifyContents(of: files, against: manifest)
 
         var receiptBlobs: [String: Data] = [:]
@@ -368,8 +382,21 @@ public enum BackupPackageCodec: Sendable {
         return (manifest, payload)
     }
 
+    /// Reads the manifest on its own. It does not check the files that the manifest lists.
+    public static func decodeManifest(_ data: Data) throws -> BackupManifest {
+        // Read the version alone first, so a newer layout reports its version instead of a decoding error.
+        let version = try decodeJSON(VersionProbe.self, from: data, path: manifestPath).formatVersion
+        guard version == BackupManifest.currentFormatVersion else {
+            throw BackupValidationError.unsupportedFormatVersion(version)
+        }
+        let manifest = try decodeJSON(BackupManifest.self, from: data, path: manifestPath)
+        try BackupValueCheck.date(manifest.exportedAt, "manifest.exportedAt")
+        return manifest
+    }
+
     /// Both inputs should already be validated. Merging keeps the newer `updatedAt`; incoming wins ties.
     /// An incoming image that shares a name with a different kept image is renamed, so neither is lost.
+    /// A newer incoming entry without a photo keeps the existing photo, unless it was removed on purpose.
     /// Throws `incompatibleVehicleUnits` if a merge would mix readings in different units.
     public static func applyRestore(
         existing: BackupPayload, incoming: BackupPayload, strategy: BackupMergeStrategy
@@ -386,6 +413,8 @@ public enum BackupPackageCodec: Sendable {
             var fuel = Merged(existing.fuelEntries, incoming.fuelEntries)
             var service = Merged(existing.serviceEntries, incoming.serviceEntries)
             let rules = Merged(existing.maintenanceRules, incoming.maintenanceRules)
+            fuel.keepUnavailableReceipts(of: existing.fuelEntries)
+            service.keepUnavailableReceipts(of: existing.serviceEntries)
 
             let incomingVehicles = Dictionary(incoming.vehicles.map { ($0.recordID, $0) }) { $1 }
             for old in existing.vehicles {
@@ -530,6 +559,8 @@ public enum BackupPackageCodec: Sendable {
         var records: [Record] = []
         /// Records whose surviving copy came from the incoming payload.
         private(set) var incomingIDs = Set<UUID>()
+        /// Incoming records that still use the existing copy's photo.
+        private var keptReceiptIDs = Set<UUID>()
 
         init(_ existing: [Record], _ incoming: [Record]) {
             var indexByID: [UUID: Int] = [:]
@@ -547,6 +578,18 @@ public enum BackupPackageCodec: Sendable {
             }
         }
 
+        mutating func keepUnavailableReceipts(of existing: [Record]) where Record: ReceiptRecord {
+            let names = Dictionary(existing.map { ($0.recordID, $0.receiptFilename) }) { $1 }
+            for (index, record) in records.enumerated() where incomingIDs.contains(record.recordID) {
+                guard record.receiptFilename == nil, !record.receiptExplicitlyRemoved,
+                      let name = names[record.recordID] ?? nil else { continue }
+                records[index].receiptFilename = name
+                keptReceiptIDs.insert(record.recordID)
+            }
+        }
+
+        func takesIncomingReceipt(_ id: UUID) -> Bool { incomingIDs.contains(id) && !keptReceiptIDs.contains(id) }
+
         func contains(fromIncoming: Bool, where matches: (Record) -> Bool) -> Bool {
             records.contains { incomingIDs.contains($0.recordID) == fromIncoming && matches($0) }
         }
@@ -561,7 +604,7 @@ public enum BackupPackageCodec: Sendable {
             _ merged: inout Merged<Record>, fromIncoming: Bool, blob: (String) -> Data?
         ) {
             let order = merged.records.indices
-                .filter { merged.incomingIDs.contains(merged.records[$0].recordID) == fromIncoming }
+                .filter { merged.takesIncomingReceipt(merged.records[$0].recordID) == fromIncoming }
                 .sorted { merged.records[$0].recordID.uuidString < merged.records[$1].recordID.uuidString }
             for index in order {
                 // Validated payloads always have the image; otherwise `encode` reports it as missing.
@@ -649,7 +692,8 @@ public enum BackupPackageCodec: Sendable {
         for v in payload.vehicles {
             addRow("vehicle", v.recordID, vehicle: v.recordID, [
                 "year": v.year.map { String($0) }, "make": v.make, "model": v.model,
-                "units": v.unitPresetRaw, "notes": v.specs.customNotes,
+                "units": v.unitPresetRaw, "notes": v.specs.customNotes, "odometer": v.odometerReading.map(plain),
+                "date": v.odometerReadingDate.map(BackupTimestamp.string(from:)),
             ])
         }
         for f in payload.fuelEntries {

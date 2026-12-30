@@ -4,13 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 upload=0
-if [ "${1:-}" = "--upload" ]; then
-    upload=1
+icloud_flag="--no-icloud"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --upload) upload=1 ;;
+        --enable-icloud) icloud_flag="--enable-icloud" ;;
+        *) break ;;
+    esac
     shift
-fi
+done
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-    echo 'Usage: bash archive-testflight.sh [--upload] TEAM_ID BUNDLE_ID [BUILD_NUMBER]' >&2
+    echo 'Usage: bash archive-testflight.sh [--upload] [--enable-icloud] TEAM_ID BUNDLE_ID [BUILD_NUMBER]' >&2
     exit 2
 fi
 
@@ -35,7 +40,8 @@ rm -rf "$archive" "$export_dir"
 python3 generate_project.py \
     --team-id "$team_id" \
     --bundle-id "$bundle_id" \
-    --build-number "$build_number"
+    --build-number "$build_number" \
+    "$icloud_flag"
 
 xcodebuild \
     -project Glovebook.xcodeproj \
@@ -55,6 +61,26 @@ app_bundle="$archive/Products/Applications/Glovebook.app"
 python3 Tests/check_signing.py "$app_bundle"
 
 test -f "$app_bundle/PrivacyInfo.xcprivacy"
+
+# Without these, sync would compile but fail on a real device.
+if [ "$icloud_flag" = "--enable-icloud" ]; then
+    entitlements="$build_root/entitlements-b${build_number}.plist"
+    codesign -d --entitlements - --xml "$app_bundle" > "$entitlements"
+    python3 - "$entitlements" "$app_bundle/Info.plist" "iCloud.$bundle_id" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+entitlements, info = (plistlib.loads(Path(path).read_bytes()) for path in sys.argv[1:3])
+if "CloudKit" not in entitlements.get("com.apple.developer.icloud-services", []):
+    sys.exit("FAIL: The signed app has no CloudKit entitlement.")
+if sys.argv[3] not in entitlements.get("com.apple.developer.icloud-container-identifiers", []):
+    sys.exit(f"FAIL: The signed app cannot use the container {sys.argv[3]}.")
+if "remote-notification" not in info.get("UIBackgroundModes", []):
+    sys.exit("FAIL: Info.plist has no remote-notification background mode.")
+print("PASS: iCloud entitlements and remote-notification are present.")
+PY
+fi
 
 organizer_day="$HOME/Library/Developer/Xcode/Archives/$(date +%Y-%m-%d)"
 organizer_archive="$organizer_day/Glovebook b${build_number} $(date +%H.%M.%S).xcarchive"
