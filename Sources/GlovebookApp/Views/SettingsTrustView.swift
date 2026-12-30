@@ -11,33 +11,22 @@ struct SettingsTrustView: View {
     @State private var pendingUnitChange: PendingUnitChange?
 
     var body: some View {
-        @Bindable var model = model
         NavigationStack {
-            ScrollViewReader { proxy in
-                Form {
+            Form {
+                if isTrustScreenshot {
+                    syncSection
+                    trustSection
+                } else {
                     unitsSection
-                    Section {
-                        thresholdStepper("Days", value: $model.soonDays, range: 0...180, step: 5) { String(localized: "\($0) days") }
-                        thresholdStepper("Miles", value: $model.soonMiles, range: 0...5_000, step: 100) { "\($0) mi" }
-                        thresholdStepper("Kilometers", value: $model.soonKilometers, range: 0...8_000, step: 100) { "\($0) km" }
-                        Toggle("Date reminders", isOn: Binding(
-                            get: { model.localRemindersEnabled },
-                            set: { enabled in Task { await model.setLocalReminders(enabled) } }
-                        ))
-                    } header: {
-                        Text("Show Maintenance as “Soon”")
-                    } footer: {
-                        Text("Date reminders are sent by this device. Glovebook never asks for your location. Distance updates when you log an entry.")
-                    }
+                    soonSection
                     syncSection
                     trustSection
                     moreAppsSection
                     linksSection
                 }
-                .formStyle(.grouped)
-                .navigationTitle("Settings & Trust")
-                .task { scrollForDemo(proxy) }
             }
+            .formStyle(.grouped)
+            .navigationTitle("Settings & Trust")
         }
         .confirmationDialog(
             "Change units without converting?", isPresented: Binding(
@@ -55,7 +44,16 @@ struct SettingsTrustView: View {
         }
     }
 
-    // MARK: Units
+    /// The Trust screenshot shows only the sync and privacy sections, so no row sits under the bars.
+    private var isTrustScreenshot: Bool {
+        #if DEBUG
+        DemoFixtures.isRequested && DemoFixtures.screen == "trust"
+        #else
+        false
+        #endif
+    }
+
+    // MARK: Units and reminders
 
     private var unitsSection: some View {
         @Bindable var model = model
@@ -94,6 +92,23 @@ struct SettingsTrustView: View {
         Task { _ = await model.changeVehicleUnits(change.vehicle, to: change.preset) }
     }
 
+    private var soonSection: some View {
+        @Bindable var model = model
+        return Section {
+            thresholdStepper("Days", value: $model.soonDays, range: 0...180, step: 5) { String(localized: "\($0) days") }
+            thresholdStepper("Miles", value: $model.soonMiles, range: 0...5_000, step: 100) { "\($0) mi" }
+            thresholdStepper("Kilometers", value: $model.soonKilometers, range: 0...8_000, step: 100) { "\($0) km" }
+            Toggle("Date reminders", isOn: Binding(
+                get: { model.localRemindersEnabled },
+                set: { enabled in Task { await model.setLocalReminders(enabled) } }
+            ))
+        } header: {
+            Text("Show Maintenance as “Soon”")
+        } footer: {
+            Text("Date reminders are sent by this device. Glovebook never asks for your location. Distance updates when you log an entry.")
+        }
+    }
+
     private func thresholdStepper(
         _ title: LocalizedStringKey, value: Binding<Int>, range: ClosedRange<Int>, step: Int, text: (Int) -> String
     ) -> some View {
@@ -123,15 +138,14 @@ struct SettingsTrustView: View {
             .disabled(!model.isICloudBuildEnabled || model.isBusy)
         } footer: {
             if model.isICloudBuildEnabled {
-                Text("Optional, and off by default. Data stays in your private Apple storage — Nil Nag has zero server access.")
+                Text("Optional, and off by default. Data stays in your private cloud storage — Nil Nag has zero server access.")
             } else {
                 Text("""
-                    Personal and open-source builds leave sync out, so all data stays on this device. With sync, data stays in \
-                    your private Apple storage — Nil Nag has zero server access.
+                    Default open-source builds leave sync out, so all data stays on this device. With sync, data stays in \
+                    your private cloud storage — Nil Nag has zero server access.
                     """)
             }
         }
-        .id(Anchor.sync)
     }
 
     private var trustSection: some View {
@@ -189,14 +203,6 @@ struct SettingsTrustView: View {
         if let url = URL(string: address) {
             Link(destination: url) { label().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading) }
         }
-    }
-
-    private enum Anchor { case sync }
-
-    private func scrollForDemo(_ proxy: ScrollViewProxy) {
-        #if DEBUG
-        if DemoFixtures.isRequested, DemoFixtures.screen == "trust" { proxy.scrollTo(Anchor.sync, anchor: .top) }
-        #endif
     }
 }
 

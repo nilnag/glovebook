@@ -58,9 +58,9 @@ struct FuelEntrySheet: View {
                     }
                     NumberRow(vehicle.isBEV ? "Energy added" : "Quantity", text: $quantity.text, unit: preset.quantityUnit.symbol)
                         .focused($focus, equals: .quantity)
-                    NumberRow("Unit price", text: $unitPrice, unit: "\(model.currencyCode)/\(preset.quantityUnit.symbol)")
+                    NumberRow("Unit price", text: $unitPrice, unit: priceUnits.perQuantity)
                         .focused($focus, equals: .unitPrice)
-                    NumberRow("Total cost", text: $total.text, unit: model.currencyCode).focused($focus, equals: .total)
+                    NumberRow("Total cost", text: $total.text, unit: priceUnits.total).focused($focus, equals: .total)
                 }
                 Section {
                     if vehicle.isBEV {
@@ -103,6 +103,15 @@ struct FuelEntrySheet: View {
                 Button("Fix Reading", role: .cancel) { focus = .odometer }
             } message: { Text($0.message) }
         }
+    }
+
+    private var priceUnits: (perQuantity: String, total: String) {
+        let quantityUnit = vehicle.preset.quantityUnit.symbol
+        #if DEBUG
+        // App Store screenshots must not show a currency.
+        if model.isDemo { return ("per \(quantityUnit)", "") }
+        #endif
+        return ("\(model.currencyCode)/\(quantityUnit)", model.currencyCode)
     }
 
     /// Fills in whichever price the user did not type last.

@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 
@@ -119,6 +120,9 @@ ICON_THEMES = {
     },
 }
 
+# Pixel sizes behind the ten "mac" slots in AppIcon.appiconset/Contents.json.
+MAC_ICON_SIZES = (16, 32, 64, 128, 256, 512, 1024)
+
 BANNER_SUBTITLE = "Offline car maintenance & fuel log. Zero ads. No GPS."
 BANNER_META = "$0.99 once · Data Not Collected · AGPL-3.0 source · Zero lock-in"
 
@@ -129,7 +133,7 @@ SCREENSHOT_SLIDES = [
         "01",
         "pump",
         "pump",
-        "Log Fill-Ups in 10 Seconds",
+        "Log Fill-Ups at the Pump",
         "Quick odometer & fuel entry · Partial & missed-fill toggles · Offline",
     ),
     (
@@ -182,16 +186,45 @@ def find_magick() -> str:
     return magick
 
 
+SVG_BLOCKED_TAGS = frozenset("script style image feimage foreignobject iframe object embed a".split())
+SVG_BLOCKED_TEXT = ("http://", "https://", "//", "javascript:", "data:", "@import")
+
+
 def verify_github_svg_csp(svg_text: str, label: str) -> None:
-    scrubbed = svg_text.replace('xmlns="http://www.w3.org/2000/svg"', "").lower()
-    for token in ("<script", "@import", "http://", "https://", "<image", "<foreignobject", "data:"):
-        if token in scrubbed:
-            raise ValueError(f"{label} violates GitHub SVG CSP (found {token!r})")
-    if re.search(r"\bon[a-z]+\s*=", scrubbed):
-        raise ValueError(f"{label} violates GitHub SVG CSP (found inline event handler)")
-    if 'role="img"' not in svg_text or not re.search(r'aria-label="[^"]*\S[^"]*"', svg_text):
+    """Allow only self-contained SVG: no scripts, styles, links, or references outside the file."""
+    def reject(reason: str) -> None:
+        raise ValueError(f"{label} violates GitHub SVG CSP (found {reason})")
+
+    def check_text(text: str) -> None:
+        # Browsers ignore whitespace and control characters inside URL schemes.
+        squeezed = re.sub(r"[\x00-\x20]+", "", text).lower()
+        if hits := [token for token in SVG_BLOCKED_TEXT if token in squeezed]:
+            reject(repr(hits[0]))
+
+    if re.search(r"<!(?:doctype|entity)|<\?(?!xml\s)", svg_text, re.IGNORECASE):
+        reject("a DOCTYPE, entity, or processing instruction")
+    check_text(svg_text.replace('xmlns="http://www.w3.org/2000/svg"', "", 1))
+    try:
+        root = ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"{label} is not well-formed XML: {exc}") from exc
+    for node in root.iter():
+        tag = node.tag.rpartition("}")[2].lower()
+        if tag in SVG_BLOCKED_TAGS:
+            reject(f"<{tag}>")
+        for text in filter(None, (node.text, node.tail)):
+            check_text(text)
+        for raw_name, value in node.attrib.items():
+            name = raw_name.rpartition("}")[2].lower()
+            if name.startswith("on") or (name == "href" and not value.strip().startswith("#")):
+                reject(f"event handler or external link {name!r} on <{tag}>")
+            # Gradients and clip paths need url(#id). Every other url() is blocked, as are CSS escapes.
+            if "\\" in value or "url(" in re.sub(r"url\(#[\w-]+\)", "", value).lower():
+                reject(f"unsafe value in {name!r}")
+            check_text(value)
+    if root.get("role") != "img" or not root.get("aria-label", "").strip():
         raise ValueError(f'{label} must declare role="img" and a non-empty aria-label')
-    if 'viewBox="0 0 1280 280"' not in svg_text:
+    if root.get("viewBox") != "0 0 1280 280":
         raise ValueError(f'{label} must declare viewBox="0 0 1280 280"')
 
 
@@ -596,6 +629,11 @@ def generate_brand_art(browser: str, magick: str, root: Path) -> None:
         )
         print(f"Generated {out.relative_to(root)} (1024x1024)")
 
+    for size in MAC_ICON_SIZES:
+        out = icon_dir / f"icon-mac-{size}.png"
+        export_opaque_png(magick, icon_dir / "icon-light-1024.png", out, size, size, NAVY_A, "-filter", "Lanczos")
+        print(f"Generated {out.relative_to(root)} ({size}x{size})")
+
     site_icon = site_dir / "icon.png"
     render_svg_to_opaque_png(
         browser, magick, build_app_icon_svg("light"), site_icon, 512, 512, NAVY_A
@@ -626,7 +664,7 @@ def generate_brand_art(browser: str, magick: str, root: Path) -> None:
     print(f"Generated {uh_out.relative_to(root)} (5244x2950)")
 
 
-def load_raw_captures(raw_dir: Path) -> dict[str, str]:
+def load_raw_captures(raw_dir: Path, magick: str | None = None) -> dict[str, str]:
     """Read every required raw capture as base64, or exit before any output is written."""
     if not raw_dir.is_dir():
         raise SystemExit(f"Raw screenshot directory does not exist: {raw_dir}")
@@ -634,17 +672,23 @@ def load_raw_captures(raw_dir: Path) -> dict[str, str]:
     missing = [name for name in names if not (raw_dir / name).is_file()]
     if missing:
         raise SystemExit(f"Missing required raw screenshot(s) in {raw_dir}: {', '.join(missing)}")
+    magick = magick or find_magick()
     captures: dict[str, str] = {}
     for name in names:
         data = (raw_dir / name).read_bytes()
         if not data.startswith(PNG_SIG):
             raise SystemExit(f"Raw screenshot is not a PNG: {raw_dir / name}")
+        # The png: prefix and -regard-warnings make ImageMagick decode the pixels and fail on damaged data.
+        cmd = [magick, "identify", "-regard-warnings", "-format", "%w %h", f"png:{raw_dir / name}"]
+        probe = subprocess.run(cmd, capture_output=True, text=True)
+        if probe.returncode != 0 or not re.fullmatch(r"[1-9]\d* [1-9]\d*", probe.stdout.strip()):
+            raise SystemExit(f"Raw screenshot does not decode: {raw_dir / name} {probe.stderr.strip()}")
         captures[name] = base64.b64encode(data).decode("ascii")
     return captures
 
 
 def frame_screenshots(browser: str, magick: str, raw_dir: Path, root: Path) -> None:
-    captures = load_raw_captures(raw_dir)
+    captures = load_raw_captures(raw_dir, magick)
     shots_dir = root / "docs" / "screenshots"
     web_dir = root / "site" / "screenshots"
     shots_dir.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@
 **Glovebook** is an honest, **$0.99 paid-upfront** open-source car maintenance and fuel/MPG log for iPhone, iPad, and Mac from [**Nil Nag**](https://nilnag.github.io/).
 
 - **Zero ads, zero analytics, zero accounts, zero background GPS, zero developer servers.**
-- **App Store privacy label:** `Data Not Collected` (all logs and receipts stay on-device, or inside your own optional private Apple iCloud container).
+- **App Store privacy label:** `Data Not Collected`. Records stay on your device. If you turn on optional Private iCloud sync, it covers records only, in your own private Apple iCloud container. Receipt photos always stay local on the device.
 - **Global units on Day 1:** US MPG, Metric `L/100km` / `km/L`, UK Imp MPG, and BEV (`mi/kWh`, `kWh/100km`).
 - **Zero lock-in:** RFC-4180 CSV import/export, Resale Service Binder PDF (VIN and plate omitted by default), and zero-dependency `.glovebookbackup` package backup & restore.
 - **Website & docs:** [nilnag.github.io/glovebook/](https://nilnag.github.io/glovebook/) · **Support:** `nilnag@stevenhay.com`

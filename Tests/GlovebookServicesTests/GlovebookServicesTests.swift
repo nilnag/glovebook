@@ -265,6 +265,29 @@ final class GlovebookServicesTests: XCTestCase {
         XCTAssertTrue(shown.contains("NNAG2026") && shown.contains("ENDS3A004352"))
     }
 
+    func testBinderLeavesOutEveryCostOnlyWhenAsked() throws {
+        XCTAssertTrue(ResaleBinderOptions().includeCosts)
+        let labels = ["Total service cost", "cost per", "Parts $20.00", "Labor $30.00", "Cost", "$50.00"]
+        for (units, energyTotal) in [("usMPG", "Total fuel cost"), ("bevMiles", "Total charging cost")] {
+            let input = ResaleBinderInput(
+                vehicle: vehicle(units: units), fuelEntries: fills(),
+                serviceEntries: [service(0, vehicle: vehicleID, title: "Oil service")], generatedAt: baseDate
+            )
+            let shown = try pdfText(ResaleBinderPDFRenderer.render(input: input))
+            for label in labels + [energyTotal] { XCTAssertTrue(shown.contains(label), "\(units) lost \(label)") }
+
+            let hidden = try pdfText(
+                ResaleBinderPDFRenderer.render(input: input, options: ResaleBinderOptions(includeCosts: false))
+            )
+            for kept in ["Oil service", "Corner Garage", "Average efficiency", "Service records"] {
+                XCTAssertTrue(hidden.contains(kept), "\(units) lost \(kept)")
+            }
+            for pattern in [#"\p{Sc}"#, "USD", "(?i)cost", #"\bParts\b"#, #"\bLabor\b"#, #"\d[.,]\d{2}\b"#] {
+                XCTAssertNil(hidden.range(of: pattern, options: .regularExpression), "\(units) still shows \(pattern)")
+            }
+        }
+    }
+
     func testBinderFilenameNeverRevealsAHiddenIdentifier() {
         func filename(_ name: String, vin: Bool, plate: Bool) -> String {
             ResaleBinderPDFRenderer.safeFilename(

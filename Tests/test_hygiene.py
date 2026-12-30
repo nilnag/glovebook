@@ -100,9 +100,17 @@ ALLOWED_APP_IMPORTS = frozenset({
 })
 
 REQUIRED_API_REASONS = {
-    "NSPrivacyAccessedAPICategoryUserDefaults": "CA92.1",
-    "NSPrivacyAccessedAPICategoryFileTimestamp": "C617.1",
+    "NSPrivacyAccessedAPICategoryUserDefaults": ("CA92.1",),
+    # C617.1 covers receipts in the app's container. 3B52.1 covers backups the user picks outside it.
+    "NSPrivacyAccessedAPICategoryFileTimestamp": ("C617.1", "3B52.1"),
 }
+
+
+def _api_reasons_match(entries: list[dict]) -> bool:
+    """Exact match: a missing, extra, or repeated category or reason fails."""
+    declared = [(e.get("NSPrivacyAccessedAPIType"), sorted(e.get("NSPrivacyAccessedAPITypeReasons", []))) for e in entries]
+    expected = [(category, sorted(reasons)) for category, reasons in REQUIRED_API_REASONS.items()]
+    return sorted(declared, key=str) == sorted(expected, key=str)
 
 
 # Keywords that can come right before an expression, and so before a regex literal.
@@ -854,13 +862,20 @@ class HygieneTests(unittest.TestCase):
 
         api_entries = manifest.get("NSPrivacyAccessedAPITypes")
         self.assertIsInstance(api_entries, list)
+        self.assertTrue(_api_reasons_match(api_entries), api_entries)
 
-        # Exact match: an extra category or reason is as wrong as a missing one.
-        declared = [
-            (entry.get("NSPrivacyAccessedAPIType"), entry.get("NSPrivacyAccessedAPITypeReasons"))
-            for entry in api_entries
-        ]
-        self.assertCountEqual(declared, [(category, [reason]) for category, reason in REQUIRED_API_REASONS.items()])
+        defaults, files = ("NSPrivacyAccessedAPICategory" + name for name in ("UserDefaults", "FileTimestamp"))
+        for bad in (
+            [(defaults, ["CA92.1"]), (files, ["C617.1"])],
+            [(defaults, ["CA92.1"]), (files, ["3B52.1"])],
+            [(defaults, ["CA92.1"]), (files, ["C617.1", "3B52.1", "DDA9.1"])],
+            [(defaults, ["CA92.1"]), (files, ["C617.1", "3B52.1", "3B52.1"])],
+            [(defaults, ["CA92.1", "3B52.1"]), (files, ["C617.1"])],
+            [(defaults, ["CA92.1"]), (files, ["C617.1", "3B52.1"]), (files, ["C617.1", "3B52.1"])],
+            [(files, ["C617.1", "3B52.1"])],
+        ):
+            probe = [{"NSPrivacyAccessedAPIType": c, "NSPrivacyAccessedAPITypeReasons": r} for c, r in bad]
+            self.assertFalse(_api_reasons_match(probe), bad)
 
 
 if __name__ == "__main__":

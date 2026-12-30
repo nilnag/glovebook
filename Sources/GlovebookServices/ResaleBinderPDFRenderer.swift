@@ -9,13 +9,16 @@ public struct ResaleBinderOptions: Sendable, Equatable {
     /// Photos are not redacted, and an invoice often shows the VIN, plate, name, or address in print.
     public var includeReceiptThumbnails: Bool
     public var currencyCode: String
+    /// Off leaves out every cost the app adds. Amounts the owner typed into names or notes still show.
+    public var includeCosts: Bool = true
 
     public init(
         includeVIN: Bool = false, includeLicensePlate: Bool = false, includeReceiptThumbnails: Bool = false,
-        currencyCode: String = "USD"
+        currencyCode: String = "USD", includeCosts: Bool = true
     ) {
         (self.includeVIN, self.includeLicensePlate) = (includeVIN, includeLicensePlate)
         (self.includeReceiptThumbnails, self.currencyCode) = (includeReceiptThumbnails, currencyCode)
+        self.includeCosts = includeCosts
     }
 }
 
@@ -163,7 +166,7 @@ private struct BinderComposer {
             ("Powertrain", units.isBEV ? "Battery electric" : "Gas or diesel"),
             ("Latest odometer", latestOdometer.map(distance) ?? "Not recorded"),
             ("Service records", String(services.count)),
-            ("Total service cost", money(services.reduce(Decimal(0)) { $0 + $1.totalCost })),
+            ("Total service cost", cost(services.reduce(Decimal(0)) { $0 + $1.totalCost })),
             ("VIN", options.includeVIN ? trimmed(vehicle.specs.vin) : nil),
             ("License plate", options.includeLicensePlate ? trimmed(vehicle.specs.licensePlate) : nil),
         ])
@@ -201,8 +204,8 @@ private struct BinderComposer {
                 ("Charging sessions", String(fuel.count)), ("Average efficiency", average ?? "Not enough data"),
                 ("Energy added", "\(BinderFormat.number(summary.totalKWh)) \(units.quantityUnit.symbol)"),
                 ("Measured distance", distance(summary.totalValidDistance)),
-                ("Total charging cost", money(summary.totalChargingCost)),
-                ("Charging cost per \(unit)", summary.costPerDistance.map(money)),
+                ("Total charging cost", cost(summary.totalChargingCost)),
+                ("Charging cost per \(unit)", summary.costPerDistance.flatMap(cost)),
             ]
         }
         let entries = fuel.map {
@@ -213,12 +216,12 @@ private struct BinderComposer {
             )
         }
         let summary = FuelCalculator.calculate(entries: entries, unitSystem: system)
-        let cost = FuelCalculator.calculateCostSummary(entries: entries)
+        let costs = FuelCalculator.calculateCostSummary(entries: entries)
         return [
             ("Fill-ups", String(fuel.count)),
             ("Average efficiency", summary.weightedAverage.map(efficiency) ?? "Not enough data"),
             ("Measured distance", distance(summary.totalValidDistance)),
-            ("Total fuel cost", money(cost.totalSpend)), ("Fuel cost per \(unit)", cost.costPerDistance.map(money)),
+            ("Total fuel cost", cost(costs.totalSpend)), ("Fuel cost per \(unit)", costs.costPerDistance.flatMap(cost)),
         ]
     }
 
@@ -259,17 +262,23 @@ private struct BinderComposer {
     private func serviceHistory() {
         canvas.section("Service history", minimumHeight: services.first?.receiptFilename == nil ? 160 : 350)
         guard !services.isEmpty else { return canvas.text("No service records yet.", style: .body) }
-        canvas.table([
+        // Without a cost column, the service column takes its space.
+        let serviceWidth: CGFloat = options.includeCosts ? 262 : 350
+        var columns: [BinderCanvas.Column] = [
             .init(title: "Date", width: 78), .init(title: "Odometer", x: 84, width: 76),
-            .init(title: "Service", x: 166, width: 262), .init(title: "Cost", x: 434, width: 82, alignment: .right),
-        ], rows: services) { entry in
+            .init(title: "Service", x: 166, width: serviceWidth),
+        ]
+        if options.includeCosts { columns.append(.init(title: "Cost", x: 434, width: 82, alignment: .right)) }
+        canvas.table(columns, rows: services) { entry in
             // Keeps an entry on one page with its details and photo, unless its notes are very long.
             canvas.reserve(options.includeReceiptThumbnails && entry.receiptFilename != nil ? 280 : 90)
-            canvas.tableRow([
+            var cells: [(String, BinderCanvas.Style)] = [
                 (BinderFormat.date(entry.date), .body), (entry.odometer.map(distance) ?? "—", .body),
-                (owner(entry.title) ?? categoryName(entry.category), .strong), (money(entry.totalCost), .strong),
-            ])
-            canvas.text(details(of: entry), style: .detail, x: 166, width: 262)
+                (owner(entry.title) ?? categoryName(entry.category), .strong),
+            ]
+            if let total = cost(entry.totalCost) { cells.append((total, .strong)) }
+            canvas.tableRow(cells)
+            canvas.text(details(of: entry), style: .detail, x: 166, width: serviceWidth)
             // Opening and shrinking photos uses a lot of memory, so release it after each one.
             autoreleasepool { receiptThumbnail(for: entry) }
             canvas.rule()
@@ -277,7 +286,7 @@ private struct BinderComposer {
     }
 
     private func details(of entry: ServiceEntrySnapshot) -> String {
-        let hasSplitCost = entry.partsCost > 0 || entry.laborCost > 0
+        let hasSplitCost = options.includeCosts && (entry.partsCost > 0 || entry.laborCost > 0)
         return joined([
             joined([categoryName(entry.category), entry.isDIY ? "Done by owner" : owner(entry.shopName)], by: " · "),
             hasSplitCost ? "Parts \(money(entry.partsCost)) · Labor \(money(entry.laborCost))" : nil,
@@ -311,6 +320,8 @@ private struct BinderComposer {
     private func joined(_ parts: [String?], by separator: String) -> String? {
         trimmed(parts.compactMap { $0 }.joined(separator: separator))
     }
+    /// Nil when costs are hidden, so the row that would hold it is left out.
+    private func cost(_ value: Decimal) -> String? { options.includeCosts ? money(value) : nil }
     private func money(_ value: Decimal) -> String {
         UnitConversions.formatCurrencyHalfUp(value, currencyCode: options.currencyCode)
     }

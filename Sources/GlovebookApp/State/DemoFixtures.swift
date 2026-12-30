@@ -34,16 +34,16 @@ enum DemoFixtures {
     private static var vehicles: [VehicleSnapshot] {
         [
             VehicleSnapshot(
-                recordID: outbackID, name: "2022 Outback", year: 2022, make: "Subaru", model: "Outback",
+                recordID: outbackID, name: "2022 Touring Wagon", year: 2022, make: "Sample", model: "Touring Wagon",
                 unitPresetRaw: UnitPreset.usMPG.rawValue,
                 specs: GloveboxSpecs(
-                    oilViscosity: "0W-20", oilFilterCode: "15208AA170", tirePSIFront: "33", tirePSIRear: "32",
+                    oilViscosity: "0W-20", oilFilterCode: "SAMPLE-20", tirePSIFront: "33", tirePSIRear: "32",
                     wiperSizes: "26\" / 16\"", coolantNotes: "Blue, 50/50 premix", licensePlate: "SAMPLE1", vin: "SAMPLEVIN00000001"
                 ),
                 updatedAt: now
             ),
             VehicleSnapshot(
-                recordID: ioniqID, name: "2025 Ioniq 5", year: 2025, make: "Hyundai", model: "Ioniq 5", isBEV: true,
+                recordID: ioniqID, name: "2025 Compact EV", year: 2025, make: "Sample", model: "Compact EV", isBEV: true,
                 unitPresetRaw: UnitPreset.bevMiles.rawValue,
                 specs: GloveboxSpecs(tirePSIFront: "36", tirePSIRear: "36", wiperSizes: "26\" / 16\""), updatedAt: now
             ),

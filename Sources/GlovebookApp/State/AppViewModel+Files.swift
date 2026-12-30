@@ -92,9 +92,10 @@ extension AppViewModel {
     /// Uses the Garage's clock and thresholds, so both show the same due status.
     func renderBinder(_ vehicleID: UUID, toggles: BinderToggles) async throws -> Data {
         guard let store else { throw StoreNotOpenError() }
+        // Demo runs leave costs out, because App Store screenshots must not show any price.
         return try await store.renderResaleBinderPDF(
-            vehicleID: vehicleID, options: toggles.options(currencyCode: currencyCode), generatedAt: now,
-            thresholds: reminderThresholds
+            vehicleID: vehicleID, options: toggles.options(currencyCode: currencyCode, includeCosts: !isDemo),
+            generatedAt: now, thresholds: reminderThresholds
         )
     }
 }

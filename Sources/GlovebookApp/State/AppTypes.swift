@@ -92,9 +92,10 @@ struct IncompleteBackup {
 struct BinderToggles: Equatable {
     var vin = false, licensePlate = false, receipts = false
 
-    func options(currencyCode: String) -> ResaleBinderOptions {
+    func options(currencyCode: String, includeCosts: Bool = true) -> ResaleBinderOptions {
         ResaleBinderOptions(
-            includeVIN: vin, includeLicensePlate: licensePlate, includeReceiptThumbnails: receipts, currencyCode: currencyCode
+            includeVIN: vin, includeLicensePlate: licensePlate, includeReceiptThumbnails: receipts,
+            currencyCode: currencyCode, includeCosts: includeCosts
         )
     }
 }

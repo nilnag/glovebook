@@ -89,7 +89,7 @@ Export every App Store and website screenshot as an **opaque sRGB PNG (`hasAlpha
 
 | Frame | Slug | Headline | Visual Focus |
 | :--- | :--- | :--- | :--- |
-| **1** | `01-pump` | `"Log Fill-Ups in 10 Seconds"` | Log Fill-Up form with the last odometer reading, quantity, and price fields |
+| **1** | `01-pump` | `"Log Fill-Ups at the Pump"` | Log Fill-Up form with the last odometer reading, quantity, and price fields |
 | **2** | `02-binder` | `"1-Tap Resale Service Binder"` | PDF preview with the VIN, license plate, and receipt photo switches **OFF by default** |
 | **3** | `03-trust` | `"No Ads. No GPS. Open Source."` | Settings & Trust with Private Sync and the Privacy & Trust list |
 | **4** | `04-trends` | `"US, Metric, UK & EV Ready"` | Trends with the weighted average and efficiency chart |
@@ -109,19 +109,30 @@ Export every App Store and website screenshot as an **opaque sRGB PNG (`hasAlpha
 - **Sign-in NOT required:** Glovebook has zero accounts, zero sign-in, zero ads, zero analytics, and zero developer servers. Logging, trends, reminders, the binder, CSV, and backups all work offline.
 - **Local storage:** Records are stored on the device with `SwiftData`. Receipt photos are stored as files in the app's own container.
 - **Zero location permissions:** Glovebook never requests location. Distance reminders update only when the user logs an entry or an odometer reading.
-- **Optional Private Sync:** Off by default, on iPhone and iPad. When on, records are stored in the user's own private Apple iCloud container, which Nil Nag cannot access. Receipt photos do not sync. Personal and open-source builds made with `--no-icloud` leave sync out, and so does the Mac app.
+- **Optional Private Sync:** Off by default, on iPhone and iPad. When on, records are stored in the user's own private Apple iCloud container, which Nil Nag cannot access. Receipt photos do not sync. Default open-source builds (built without `--enable-icloud`) leave sync out, and so does the Mac app.
 - **Other permissions:** Notification permission is requested only when the user turns on **Date reminders**. Receipt photos come in through the system photo picker, so Glovebook sees only the photos the user picks.
 - **Privacy Manifest (`PrivacyInfo.xcprivacy`):** Matches **`Data Not Collected`** (`NSPrivacyTracking = false`, with empty `NSPrivacyTrackingDomains` and `NSPrivacyCollectedDataTypes`). It declares exactly two Required-Reason API categories:
   - `NSPrivacyAccessedAPICategoryUserDefaults` — **`CA92.1`** (app settings and the one-time review flag)
-  - `NSPrivacyAccessedAPICategoryFileTimestamp` — **`C617.1`** (file attributes of receipt and backup files, used to check that each is a plain file)
+  - `NSPrivacyAccessedAPICategoryFileTimestamp` — **`C617.1`** (file attributes of receipt photos inside the app container) and **`3B52.1`** (file attributes of `.glovebookbackup` files that the user selects in the file picker). Both check that each item is a plain file of the expected size.
 - **StoreKit usage:** Paid upfront with zero in-app purchases or subscriptions. `StoreKit` is used only for the read-only `AppTransaction.shared` environment check and one production `AppStore.requestReview(in:)` call.
 - **Demo data:** Sample vehicles and entries exist only under `#if DEBUG` and are excluded from Release builds.
 
 ## Release Setup Checks
 
 - [ ] **Turn sync on for the store build:** `archive-testflight.sh` leaves iCloud out by default. Pass `--enable-icloud` for the App Store archive, or remove the sync claims from the listing and website.
+- [ ] **Deploy the CloudKit schema to Production:** In CloudKit Console, deploy the schema of the app's private container from Development to Production. TestFlight and App Store builds use Production, so sync fails there without this step. Then confirm sync in a TestFlight build on **2 devices**. The archive flag and entitlement checks do not prove that the schema is deployed.
 - [ ] **Point the rating link at the app:** `"Rate on the App Store"` opens the store's home page until the app has its own App Store ID.
 - [ ] **Settle the camera text:** `iOS-Info.plist` has a camera usage message, but the app adds receipts only through the photo picker. Remove the message, or add camera capture before you submit.
+
+### Mac Distribution Checklist
+
+The Mac app is in **local QA** only. The macOS icon slots are wired in `Assets.xcassets/AppIcon.appiconset/Contents.json`. Finish every item below before you claim that the Mac app is ready for TestFlight or the App Store.
+
+- [ ] **Mac App Sandbox:** `GlovebookMac` builds with `ENABLE_APP_SANDBOX = NO`. The Mac App Store requires the sandbox. Turn it on with user-selected file access, then test import, export, backup, and restore again.
+- [ ] **Existing Mac data:** The sandbox moves the app's storage into a container. Decide how local QA records move there, and update the Mac steps in `site/privacy.html`.
+- [ ] **Signing and archive:** `archive-testflight.sh` archives iOS only. Add a signed Mac App Store archive script, or sign with Developer ID and notarize for direct download.
+- [ ] **Mac icon:** Confirm that the signed Release app shows the icon in Finder and the Dock.
+- [ ] **Mac screenshots:** Capture and review Mac screenshots at a size App Store Connect accepts. None exist yet.
 
 ## Physical Real-Device QA Checklist (Required Before Public Submission)
 
@@ -135,4 +146,6 @@ Export every App Store and website screenshot as an **opaque sRGB PNG (`hasAlpha
 - [ ] **Dynamic Type XXL:** Test up to the largest accessibility text size, with no clipped text or broken layouts.
 - [ ] **Reduce Motion:** Turn on Reduce Motion and confirm that transitions respect it.
 - [ ] **Native macOS 14 build:** Build and run the Mac app on macOS 14. Check logging, file import and export, the binder, and window resizing.
-- [ ] **Real-device screenshots and 20-second silent demo clip:** Replace every simulator capture with opaque sRGB PNGs at the sizes above. Time a real fill-up entry to confirm the `"10 Seconds"` headline, and record the demo clip for the Press Kit.
+- [ ] **Real fill-up timing:** Time a real fill-up entry on a physical device. Keep all copy untimed until you have a measured result.
+- [ ] **Sample-content review:** Check every screenshot, and every page of each PDF shown in one. Confirm zero currency amounts or codes, and zero vehicle, platform, or other-app trademarks. Use fictional vehicle names only.
+- [ ] **Real-device screenshots and 20-second silent demo clip:** Replace every simulator capture with opaque sRGB PNGs at the sizes above. Record the demo clip for the Press Kit.

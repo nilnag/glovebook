@@ -59,7 +59,7 @@
       <ul class="clean-list">
         <li>Sync covers records only. <strong>Receipt photos do not sync.</strong></li>
         <li>Records can include a VIN or license plate if you saved one.</li>
-        <li>Sync is for iPhone and iPad. The Mac app and personal open-source builds leave it out.</li>
+        <li>Sync is for iPhone and iPad. The Mac app and default open-source builds (built without <code>--enable-icloud</code>) leave it out.</li>
       </ul>
 
       <h2>Receipt photos</h2>
@@ -97,14 +97,34 @@
               <tr>
                 <td><code>NSPrivacyAccessedAPICategoryFileTimestamp</code></td>
                 <td><code>C617.1</code></td>
-                <td>Reads file attributes for receipt photos and backups, to check that each item is a plain file before opening, replacing, or deleting it.</td>
+                <td>Reads file attributes of receipt photos inside the app container, to check that each item is a plain file before opening, replacing, or deleting it.</td>
+              </tr>
+              <tr>
+                <td><code>NSPrivacyAccessedAPICategoryFileTimestamp</code></td>
+                <td><code>3B52.1</code></td>
+                <td>Reads file attributes of a <code>.glovebookbackup</code> folder that you choose in the file picker, to check its files before restoring or replacing it.</td>
               </tr>
             </tbody>
           </table>
         </div>
 
       <h2>Deleting your data</h2>
-      <p>You can delete any entry, reminder, or vehicle in the app. Deleting Glovebook removes the records and receipt photos it stored on that device. It does not remove files you exported. If you used Private Sync, it also does not remove the copy in your iCloud storage, which you can manage in your device's iCloud settings.</p>
+      <p>You can delete any entry, reminder, or vehicle in the app. Deleting a vehicle also deletes its entries, reminders, and receipt photos from Glovebook.</p>
+
+      <h3>iPhone and iPad</h3>
+      <p>Deleting the app removes the records and receipt photos it stored on that device. If you used Private Sync, it does not remove the copy in your iCloud storage, which you can manage in your device's iCloud settings.</p>
+
+      <h3>Mac</h3>
+      <p><strong>Moving <code>Glovebook.app</code> to the Trash does not remove your records or receipt photos.</strong> The current Mac build does not use Apple's App Sandbox, so its files stay in your Library folder:</p>
+      <ul class="clean-list">
+        <li><strong>Records:</strong> <code>~/Library/Application Support/Glovebook.store</code>, and files beside it whose names start with <code>Glovebook.store</code></li>
+        <li><strong>Receipt photos:</strong> <code>~/Library/Application Support/Glovebook/receipts/</code></li>
+      </ul>
+      <p>To clear them, first delete each vehicle in Glovebook. Then quit the app and move it to the Trash. If you also want to remove the files that remain, choose <strong>Go &gt; Go to Folder</strong> in Finder, open <code>~/Library/Application Support/</code>, and delete the items listed above. A small settings file may also remain in <code>~/Library/Preferences/</code>.</p>
+      <p>We cannot promise that these steps erase every trace. For example, Time Machine or other backups may still hold copies.</p>
+
+      <h3>Files and backups on any device</h3>
+      <p>Deleting the app does not remove PDFs, CSV files, or <code>.glovebookbackup</code> files you exported, or device backups. Delete those yourself where you saved them.</p>
 
       <h2>This website (nilnag.github.io/glovebook)</h2>
       <p>This static site sets <strong>no cookies</strong> and uses <strong>no JavaScript, analytics, external fonts, or trackers</strong>. GitHub Pages hosts it and may log visitor details, such as IP addresses, under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's Privacy Statement</a>.</p>
