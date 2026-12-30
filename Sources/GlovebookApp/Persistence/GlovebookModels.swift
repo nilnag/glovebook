@@ -1,0 +1,396 @@
+import Foundation
+import GlovebookCore
+import SwiftData
+
+// Rules for every stored property, so that private iCloud sync can work later without a migration:
+// each one is optional or has a default, none is unique, and every relationship is optional with an inverse.
+// Money is stored as decimal text, so amounts never pass through floating point in the database or in iCloud.
+
+/// What the store needs from every plain snapshot.
+protocol RecordSnapshot: Codable, Equatable, Sendable {
+    var recordID: UUID { get }
+    var updatedAt: Date { get }
+}
+
+protocol VehicleOwnedSnapshot: RecordSnapshot {
+    var vehicleID: UUID { get }
+}
+
+protocol ReceiptSnapshot: VehicleOwnedSnapshot {
+    var receiptFilename: String? { get }
+    func withReceipt(_ filename: String?) -> Self
+}
+
+extension Array where Element: RecordSnapshot {
+    /// Records that are new here or differ from the ones in `existing`.
+    func changed(since existing: [Element]) -> [Element] {
+        let old = Dictionary(existing.map { ($0.recordID, $0) }) { first, _ in first }
+        return filter { old[$0.recordID] != $0 }
+    }
+}
+
+/// A stored record that can be read as, and updated from, one plain snapshot.
+protocol SnapshotRecord: PersistentModel {
+    associatedtype Snapshot: RecordSnapshot
+    var recordID: UUID { get }
+    init(snapshot: Snapshot)
+    /// Copies everything except `recordID`, which never changes.
+    func apply(_ snapshot: Snapshot)
+    func toSnapshot() -> Snapshot
+}
+
+/// A record that belongs to one vehicle. `vehicleID` is kept as well as the link, because iCloud can deliver
+/// a record before its vehicle.
+protocol VehicleOwnedRecord: SnapshotRecord where Snapshot: VehicleOwnedSnapshot {
+    var vehicleID: UUID { get }
+    var vehicle: VehicleRecord? { get set }
+}
+
+@Model
+public final class VehicleRecord {
+    public private(set) var recordID: UUID = UUID()
+    public var name: String = ""
+    public var year: Int?
+    public var make: String?
+    public var modelName: String?
+    public var unitPresetRaw: String = "usMPG"
+    public var oilViscosity: String?
+    public var oilFilterCode: String?
+    public var tirePSIFront: String?
+    public var tirePSIRear: String?
+    public var wiperSizes: String?
+    public var coolantNotes: String?
+    public var bulbNotes: String?
+    public var licensePlate: String?
+    public var vin: String?
+    public var customNotes: String?
+    public var updatedAt: Date = Date.distantPast
+
+    @Relationship(deleteRule: .cascade, inverse: \FuelEntryRecord.vehicle)
+    public var fuelEntries: [FuelEntryRecord]?
+    @Relationship(deleteRule: .cascade, inverse: \ServiceEntryRecord.vehicle)
+    public var serviceEntries: [ServiceEntryRecord]?
+    @Relationship(deleteRule: .cascade, inverse: \MaintenanceRuleRecord.vehicle)
+    public var maintenanceRules: [MaintenanceRuleRecord]?
+
+    public init(snapshot: VehicleSnapshot) {
+        recordID = snapshot.recordID
+        apply(snapshot)
+    }
+
+    public func apply(_ snapshot: VehicleSnapshot) {
+        name = snapshot.name
+        year = snapshot.year
+        make = snapshot.make
+        modelName = snapshot.model
+        unitPresetRaw = snapshot.unitPresetRaw
+        oilViscosity = snapshot.specs.oilViscosity
+        oilFilterCode = snapshot.specs.oilFilterCode
+        tirePSIFront = snapshot.specs.tirePSIFront
+        tirePSIRear = snapshot.specs.tirePSIRear
+        wiperSizes = snapshot.specs.wiperSizes
+        coolantNotes = snapshot.specs.coolantNotes
+        bulbNotes = snapshot.specs.bulbNotes
+        licensePlate = snapshot.specs.licensePlate
+        vin = snapshot.specs.vin
+        customNotes = snapshot.specs.customNotes
+        updatedAt = snapshot.updatedAt
+    }
+
+    /// An unknown unit preset, such as one from a newer app version, reads as US units.
+    public func toSnapshot() -> VehicleSnapshot {
+        let units = UnitPreset(rawValue: unitPresetRaw) ?? .usMPG
+        return VehicleSnapshot(
+            recordID: recordID, name: name, year: year, make: make, model: modelName, isBEV: units.isBEV,
+            unitPresetRaw: units.rawValue,
+            specs: GloveboxSpecs(
+                oilViscosity: oilViscosity, oilFilterCode: oilFilterCode, tirePSIFront: tirePSIFront,
+                tirePSIRear: tirePSIRear, wiperSizes: wiperSizes, coolantNotes: coolantNotes, bulbNotes: bulbNotes,
+                licensePlate: licensePlate, vin: vin, customNotes: customNotes
+            ),
+            updatedAt: updatedAt
+        )
+    }
+}
+
+@Model
+public final class FuelEntryRecord {
+    public private(set) var recordID: UUID = UUID()
+    public var vehicleID: UUID = UUID()
+    public var vehicle: VehicleRecord?
+    public var date: Date = Date.distantPast
+    public var odometer: Double = 0
+    public var quantity: Double = 0
+    public var totalCostText: String = "0"
+    public var isFull: Bool = true
+    public var missedPrevious: Bool = false
+    public var rollbackApproved: Bool = false
+    public var startSoCPercent: Double?
+    public var endSoCPercent: Double?
+    public var notes: String = ""
+    public var receiptFilename: String?
+    public var createdAt: Date = Date.distantPast
+    public var updatedAt: Date = Date.distantPast
+
+    public init(snapshot: FuelEntrySnapshot) {
+        recordID = snapshot.recordID
+        apply(snapshot)
+    }
+
+    public func apply(_ snapshot: FuelEntrySnapshot) {
+        vehicleID = snapshot.vehicleID
+        date = snapshot.date
+        odometer = snapshot.odometer
+        quantity = snapshot.quantity
+        totalCostText = StoredMoney.text(snapshot.totalCost)
+        isFull = snapshot.isFull
+        missedPrevious = snapshot.missedPrevious
+        rollbackApproved = snapshot.rollbackApproved
+        startSoCPercent = snapshot.startSoCPercent
+        endSoCPercent = snapshot.endSoCPercent
+        notes = snapshot.notes
+        receiptFilename = snapshot.receiptFilename
+        createdAt = snapshot.createdAt
+        updatedAt = snapshot.updatedAt
+    }
+
+    public func toSnapshot() -> FuelEntrySnapshot {
+        FuelEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
+            totalCost: StoredMoney.value(totalCostText), isFull: isFull, missedPrevious: missedPrevious,
+            rollbackApproved: rollbackApproved, startSoCPercent: startSoCPercent, endSoCPercent: endSoCPercent,
+            notes: notes, receiptFilename: receiptFilename, createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+}
+
+@Model
+public final class ServiceEntryRecord {
+    public private(set) var recordID: UUID = UUID()
+    public var vehicleID: UUID = UUID()
+    public var vehicle: VehicleRecord?
+    public var date: Date = Date.distantPast
+    public var odometer: Double?
+    public var categoryRaw: String = "other"
+    public var title: String = ""
+    public var isDIY: Bool = false
+    public var shopName: String?
+    public var partsCostText: String = "0"
+    public var laborCostText: String = "0"
+    public var totalCostText: String = "0"
+    public var notes: String = ""
+    public var receiptFilename: String?
+    public var createdAt: Date = Date.distantPast
+    public var updatedAt: Date = Date.distantPast
+
+    public init(snapshot: ServiceEntrySnapshot) {
+        recordID = snapshot.recordID
+        apply(snapshot)
+    }
+
+    public func apply(_ snapshot: ServiceEntrySnapshot) {
+        vehicleID = snapshot.vehicleID
+        date = snapshot.date
+        odometer = snapshot.odometer
+        categoryRaw = snapshot.category.rawValue
+        title = snapshot.title
+        isDIY = snapshot.isDIY
+        shopName = snapshot.shopName
+        partsCostText = StoredMoney.text(snapshot.partsCost)
+        laborCostText = StoredMoney.text(snapshot.laborCost)
+        totalCostText = StoredMoney.text(snapshot.totalCost)
+        notes = snapshot.notes
+        receiptFilename = snapshot.receiptFilename
+        createdAt = snapshot.createdAt
+        updatedAt = snapshot.updatedAt
+    }
+
+    /// An unknown category, such as one from a newer app version, reads as `other`.
+    public func toSnapshot() -> ServiceEntrySnapshot {
+        ServiceEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer,
+            category: ServiceCategory(rawValue: categoryRaw) ?? .other, title: title, isDIY: isDIY,
+            shopName: shopName, partsCost: StoredMoney.value(partsCostText),
+            laborCost: StoredMoney.value(laborCostText), totalCost: StoredMoney.value(totalCostText), notes: notes,
+            receiptFilename: receiptFilename, createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+}
+
+@Model
+public final class MaintenanceRuleRecord {
+    public private(set) var recordID: UUID = UUID()
+    public var vehicleID: UUID = UUID()
+    public var vehicle: VehicleRecord?
+    public var title: String = ""
+    public var intervalMonths: Int?
+    public var intervalDistance: Double?
+    public var lastServiceDate: Date?
+    public var lastServiceOdometer: Double?
+    public var updatedAt: Date = Date.distantPast
+
+    public init(snapshot: MaintenanceRuleSnapshot) {
+        recordID = snapshot.recordID
+        apply(snapshot)
+    }
+
+    public func apply(_ snapshot: MaintenanceRuleSnapshot) {
+        vehicleID = snapshot.vehicleID
+        title = snapshot.title
+        intervalMonths = snapshot.intervalMonths
+        intervalDistance = snapshot.intervalDistance
+        lastServiceDate = snapshot.lastServiceDate
+        lastServiceOdometer = snapshot.lastServiceOdometer
+        updatedAt = snapshot.updatedAt
+    }
+
+    public func toSnapshot() -> MaintenanceRuleSnapshot {
+        MaintenanceRuleSnapshot(
+            recordID: recordID, vehicleID: vehicleID, title: title, intervalMonths: intervalMonths,
+            intervalDistance: intervalDistance, lastServiceDate: lastServiceDate,
+            lastServiceOdometer: lastServiceOdometer, updatedAt: updatedAt
+        )
+    }
+}
+
+extension VehicleRecord: SnapshotRecord {}
+extension FuelEntryRecord: VehicleOwnedRecord {}
+extension ServiceEntryRecord: VehicleOwnedRecord {}
+extension MaintenanceRuleRecord: VehicleOwnedRecord {}
+
+extension VehicleSnapshot: RecordSnapshot {}
+extension MaintenanceRuleSnapshot: VehicleOwnedSnapshot {}
+
+extension FuelEntrySnapshot: ReceiptSnapshot {
+    func withReceipt(_ filename: String?) -> FuelEntrySnapshot {
+        FuelEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
+            totalCost: totalCost, isFull: isFull, missedPrevious: missedPrevious, rollbackApproved: rollbackApproved,
+            startSoCPercent: startSoCPercent, endSoCPercent: endSoCPercent, notes: notes, receiptFilename: filename,
+            createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+}
+
+extension ServiceEntrySnapshot: ReceiptSnapshot {
+    func withReceipt(_ filename: String?) -> ServiceEntrySnapshot {
+        ServiceEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, category: category, title: title,
+            isDIY: isDIY, shopName: shopName, partsCost: partsCost, laborCost: laborCost, totalCost: totalCost,
+            notes: notes, receiptFilename: filename, createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+}
+
+/// Reading and writing records that may exist in more than one copy. See `DataTransferActor`.
+extension ModelContext {
+    /// Saves every change, or undoes them all.
+    func commit(_ changes: () throws -> Void) throws {
+        do {
+            try changes()
+            try save()
+        } catch {
+            rollback()
+            throw error
+        }
+    }
+
+    /// Copies with the same time are compared by content, so every device picks the same one.
+    func newest<Record: SnapshotRecord>(
+        _ type: Record.Type, where matches: (Record) -> Bool = { _ in true }
+    ) throws -> [Record.Snapshot] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        func content(_ snapshot: Record.Snapshot) -> String {
+            (try? encoder.encode(snapshot)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        }
+        var best: [UUID: Record.Snapshot] = [:]
+        for snapshot in try fetchAll(type).filter(matches).map({ $0.toSnapshot() }) {
+            if let current = best[snapshot.recordID] {
+                let isNewer = snapshot.updatedAt == current.updatedAt
+                    ? content(snapshot) > content(current) : snapshot.updatedAt > current.updatedAt
+                guard isNewer else { continue }
+            }
+            best[snapshot.recordID] = snapshot
+        }
+        return Array(best.values)
+    }
+
+    func fetchAll<Record: PersistentModel>(_ type: Record.Type) throws -> [Record] {
+        try fetch(FetchDescriptor<Record>())
+    }
+
+    func upsert<Record: SnapshotRecord>(
+        _ snapshots: [Record.Snapshot], as type: Record.Type, link: (Record, Record.Snapshot) -> Void = { _, _ in }
+    ) throws {
+        guard !snapshots.isEmpty else { return }
+        let saved = Dictionary(grouping: try fetchAll(type), by: \.recordID)
+        for snapshot in snapshots {
+            var copies = saved[snapshot.recordID] ?? []
+            copies.forEach { $0.apply(snapshot) }
+            if copies.isEmpty {
+                copies = [Record(snapshot: snapshot)]
+                copies.forEach { insert($0) }
+            }
+            copies.forEach { link($0, snapshot) }
+        }
+    }
+
+    func upsertOwned<Record: VehicleOwnedRecord>(
+        _ snapshots: [Record.Snapshot], as type: Record.Type
+    ) throws {
+        let vehicles = Dictionary(try fetchAll(VehicleRecord.self).map { ($0.recordID, $0) }) { first, _ in first }
+        try upsert(snapshots, as: type) { record, snapshot in
+            if record.vehicle?.recordID != snapshot.vehicleID { record.vehicle = vehicles[snapshot.vehicleID] }
+        }
+    }
+
+    func deleteAll<Record: PersistentModel>(_ type: Record.Type, where matches: (Record) -> Bool) throws {
+        try fetchAll(type).filter(matches).forEach { delete($0) }
+    }
+
+    func deleteAll<Record: SnapshotRecord>(_ type: Record.Type, except kept: [Record.Snapshot]) throws {
+        let ids = Set(kept.map(\.recordID))
+        try deleteAll(type) { !ids.contains($0.recordID) }
+    }
+}
+
+/// Exact decimal text with a period, whatever the device's region.
+private enum StoredMoney {
+    static let locale = Locale(identifier: "en_US_POSIX")
+
+    static func text(_ value: Decimal) -> String { NSDecimalNumber(decimal: value).description(withLocale: locale) }
+    static func value(_ text: String) -> Decimal { Decimal(string: text, locale: locale) ?? 0 }
+}
+
+public enum GlovebookModelContainerFactory {
+    /// Personal and open-source builds leave iCloud out, because it needs a paid developer account.
+    public static var isICloudBuildEnabled: Bool {
+        #if ENABLE_ICLOUD
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// Both sync settings open the same local file, so turning sync on or off keeps every record.
+    /// The database is always chosen here, because SwiftData would otherwise turn sync on by itself.
+    public static func makeContainer(
+        iCloudEnabled: Bool, bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "local.nilnag.glovebook.app",
+        inMemory: Bool = false
+    ) throws -> ModelContainer {
+        #if ENABLE_ICLOUD
+        let syncs = iCloudEnabled && !inMemory
+        let database: ModelConfiguration.CloudKitDatabase = syncs ? .private("iCloud.\(bundleIdentifier)") : .none
+        #else
+        let database = ModelConfiguration.CloudKitDatabase.none
+        #endif
+        let schema = Schema([
+            VehicleRecord.self, FuelEntryRecord.self, ServiceEntryRecord.self, MaintenanceRuleRecord.self,
+        ])
+        let configuration = ModelConfiguration(
+            "Glovebook", schema: schema, isStoredInMemoryOnly: inMemory, cloudKitDatabase: database
+        )
+        return try ModelContainer(for: schema, configurations: [configuration])
+    }
+}

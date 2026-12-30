@@ -37,6 +37,8 @@ def generate_project(
 
     core_files: list[str] = []
     core_builds: list[str] = []
+    services_files: list[str] = []
+    services_builds: list[str] = []
     app_files: list[str] = []
     app_builds: list[str] = []
 
@@ -57,9 +59,10 @@ def generate_project(
 
     sources_dir = root / "Sources"
     add_sources(sources_dir / "GlovebookCore", core_files, core_builds)
+    add_sources(sources_dir / "GlovebookServices", services_files, services_builds)
     add_sources(sources_dir / "GlovebookApp", app_files, app_builds)
 
-    files: list[str] = core_files + app_files
+    files: list[str] = core_files + services_files + app_files
     resource_builds: list[str] = []
 
     for res_name, file_type in (
@@ -90,14 +93,76 @@ def generate_project(
             obj("build:Assets.xcassets", f"isa = PBXBuildFile; fileRef = {assets_ref};")
         )
 
-    core_product = obj(
-        "product:GlovebookCore",
-        "isa = PBXFileReference; explicitFileType = archive.ar; "
-        "includeInIndex = 0; path = libGlovebookCore.a; sourceTree = BUILT_PRODUCTS_DIR;",
-    )
-    core_link_build = obj(
-        "framework:GlovebookCore",
-        f"isa = PBXBuildFile; fileRef = {core_product};",
+    project_id = uid("project")
+
+    def static_library(name: str, builds: list[str], dependencies: list[str]) -> tuple[str, str, str, str]:
+        """Add a Swift 6 static library and return its product, target, link, and dependency IDs."""
+        lib_product = obj(
+            f"product:{name}",
+            "isa = PBXFileReference; explicitFileType = archive.ar; "
+            f"includeInIndex = 0; path = lib{name}.a; sourceTree = BUILT_PRODUCTS_DIR;",
+        )
+        link_build = obj(f"framework:{name}", f"isa = PBXBuildFile; fileRef = {lib_product};")
+        lib_sources = obj(
+            f"sources:{name}",
+            f"isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; "
+            f"files = {arr(builds)}; runOnlyForDeploymentPostprocessing = 0;",
+        )
+        lib_frameworks = obj(
+            f"frameworks:{name}",
+            "isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; "
+            "files = (); runOnlyForDeploymentPostprocessing = 0;",
+        )
+        configs: list[str] = []
+        for conf in ("Debug", "Release"):
+            lib_settings = {
+                "PRODUCT_NAME": name,
+                "PRODUCT_MODULE_NAME": name,
+                "SKIP_INSTALL": "YES",
+                "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
+                "SDKROOT": "iphoneos",
+                "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+                "TARGETED_DEVICE_FAMILY": "1,2",
+                "SWIFT_VERSION": "6.0",
+                "SWIFT_STRICT_CONCURRENCY": "complete",
+                "SWIFT_OPTIMIZATION_LEVEL": "-O" if conf == "Release" else "-Onone",
+                "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym" if conf == "Release" else "dwarf",
+            }
+            if conf == "Debug":
+                lib_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "DEBUG"
+            lib_rendered = " ".join(f"{k} = {q(v)};" for k, v in lib_settings.items())
+            configs.append(
+                obj(
+                    f"config:{name}:{conf}",
+                    f"isa = XCBuildConfiguration; buildSettings = {{ {lib_rendered} }}; name = {conf};",
+                )
+            )
+        config_list = obj(
+            f"configlist:{name}",
+            f"isa = XCConfigurationList; buildConfigurations = {arr(configs)}; "
+            "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
+        )
+        lib_target = obj(
+            f"target:{name}",
+            f"isa = PBXNativeTarget; buildConfigurationList = {config_list}; "
+            f"buildPhases = {arr([lib_sources, lib_frameworks])}; "
+            f"buildRules = (); dependencies = {arr(dependencies)}; name = {name}; productName = {name}; "
+            f'productReference = {lib_product}; productType = "com.apple.product-type.library.static";',
+        )
+        proxy = obj(
+            f"proxy:{name}",
+            f"isa = PBXContainerItemProxy; containerPortal = {project_id}; proxyType = 1; "
+            f"remoteGlobalIDString = {lib_target}; remoteInfo = {name};",
+        )
+        dependency = obj(
+            f"dep:{name}",
+            f"isa = PBXTargetDependency; target = {lib_target}; targetProxy = {proxy};",
+        )
+        return lib_product, lib_target, link_build, dependency
+
+    core_product, core_target, core_link, core_dependency = static_library("GlovebookCore", core_builds, [])
+    services_product, services_target, services_link, services_dependency = static_library(
+        "GlovebookServices", services_builds, [core_dependency]
     )
     product = obj(
         "product:Glovebook",
@@ -106,23 +171,13 @@ def generate_project(
     )
     products = obj(
         "products",
-        f'isa = PBXGroup; children = {arr([core_product, product])}; name = Products; sourceTree = "<group>";',
+        f'isa = PBXGroup; children = {arr([core_product, services_product, product])}; name = Products; sourceTree = "<group>";',
     )
     root_group = obj(
         "group",
         f'isa = PBXGroup; children = {arr(files + [products])}; sourceTree = "<group>";',
     )
 
-    core_sources_phase = obj(
-        "sources:GlovebookCore",
-        f"isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; "
-        f"files = {arr(core_builds)}; runOnlyForDeploymentPostprocessing = 0;",
-    )
-    core_frameworks_phase = obj(
-        "frameworks:GlovebookCore",
-        "isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; "
-        "files = (); runOnlyForDeploymentPostprocessing = 0;",
-    )
     sources_phase = obj(
         "sources:Glovebook",
         f"isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; "
@@ -131,7 +186,7 @@ def generate_project(
     frameworks_phase = obj(
         "frameworks:Glovebook",
         f"isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; "
-        f"files = {arr([core_link_build])}; runOnlyForDeploymentPostprocessing = 0;",
+        f"files = {arr([core_link, services_link])}; runOnlyForDeploymentPostprocessing = 0;",
     )
     resources_phase = obj(
         "resources:Glovebook",
@@ -139,7 +194,6 @@ def generate_project(
         f"files = {arr(resource_builds)}; runOnlyForDeploymentPostprocessing = 0;",
     )
 
-    core_configs: list[str] = []
     target_configs: list[str] = []
     project_configs: list[str] = []
     for conf in ("Debug", "Release"):
@@ -148,29 +202,6 @@ def generate_project(
             conditions.append("DEBUG")
         if enable_icloud:
             conditions.append("ENABLE_ICLOUD")
-
-        core_settings = {
-            "PRODUCT_NAME": "GlovebookCore",
-            "PRODUCT_MODULE_NAME": "GlovebookCore",
-            "SKIP_INSTALL": "YES",
-            "IPHONEOS_DEPLOYMENT_TARGET": "17.0",
-            "SDKROOT": "iphoneos",
-            "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
-            "TARGETED_DEVICE_FAMILY": "1,2",
-            "SWIFT_VERSION": "6.0",
-            "SWIFT_STRICT_CONCURRENCY": "complete",
-            "SWIFT_OPTIMIZATION_LEVEL": "-O" if conf == "Release" else "-Onone",
-            "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym" if conf == "Release" else "dwarf",
-        }
-        if conf == "Debug":
-            core_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "DEBUG"
-        core_rendered = " ".join(f"{k} = {q(v)};" for k, v in core_settings.items())
-        core_configs.append(
-            obj(
-                "core:" + conf,
-                f"isa = XCBuildConfiguration; buildSettings = {{ {core_rendered} }}; name = {conf};",
-            )
-        )
 
         settings = {
             "PRODUCT_NAME": "Glovebook",
@@ -211,11 +242,6 @@ def generate_project(
             )
         )
 
-    core_config_list = obj(
-        "coreconfig",
-        f"isa = XCConfigurationList; buildConfigurations = {arr(core_configs)}; "
-        "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
-    )
     target_config_list = obj(
         "targetconfig",
         f"isa = XCConfigurationList; buildConfigurations = {arr(target_configs)}; "
@@ -227,28 +253,11 @@ def generate_project(
         "defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;",
     )
 
-    project_id = uid("project")
-    core_target = obj(
-        "target:GlovebookCore",
-        f"isa = PBXNativeTarget; buildConfigurationList = {core_config_list}; "
-        f"buildPhases = {arr([core_sources_phase, core_frameworks_phase])}; "
-        f"buildRules = (); dependencies = (); name = GlovebookCore; productName = GlovebookCore; "
-        f'productReference = {core_product}; productType = "com.apple.product-type.library.static";',
-    )
-    core_proxy = obj(
-        "proxy:GlovebookCore",
-        f"isa = PBXContainerItemProxy; containerPortal = {project_id}; proxyType = 1; "
-        f"remoteGlobalIDString = {core_target}; remoteInfo = GlovebookCore;",
-    )
-    core_dependency = obj(
-        "dep:GlovebookCore",
-        f"isa = PBXTargetDependency; target = {core_target}; targetProxy = {core_proxy};",
-    )
     target = obj(
         "target:Glovebook",
         f"isa = PBXNativeTarget; buildConfigurationList = {target_config_list}; "
         f"buildPhases = {arr([sources_phase, frameworks_phase, resources_phase])}; "
-        f"buildRules = (); dependencies = {arr([core_dependency])}; name = Glovebook; productName = Glovebook; "
+        f"buildRules = (); dependencies = {arr([core_dependency, services_dependency])}; name = Glovebook; productName = Glovebook; "
         f'productReference = {product}; productType = "com.apple.product-type.application";',
     )
 
@@ -258,7 +267,7 @@ def generate_project(
         'compatibilityVersion = "Xcode 14.0"; developmentRegion = en; '
         "hasScannedForEncodings = 0; knownRegions = (en,Base); "
         f'mainGroup = {root_group}; productRefGroup = {products}; '
-        f'projectDirPath = ""; projectRoot = ""; targets = {arr([core_target, target])};'
+        f'projectDirPath = ""; projectRoot = ""; targets = {arr([core_target, services_target, target])};'
     )
 
     project_dir = root / "Glovebook.xcodeproj"
