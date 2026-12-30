@@ -4,6 +4,7 @@ Glovebook.xcodeproj/
 .DS_Store
 .previews/
 .agents/
+.t3/
 __pycache__/
 *.pyc
 *.xcresult

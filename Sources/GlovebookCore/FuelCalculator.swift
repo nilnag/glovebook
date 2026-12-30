@@ -1,6 +1,6 @@
 import Foundation
 
-public enum FuelUnitSystem: String, Sendable, CaseIterable, Equatable {
+public enum FuelUnitSystem: String, Sendable, Codable, CaseIterable, Equatable {
     case usMPG
     case metricLPer100km
     case metricKmPerLiter
@@ -11,7 +11,7 @@ public enum FuelUnitSystem: String, Sendable, CaseIterable, Equatable {
     }
 }
 
-public struct FuelFillEntry: Sendable, Equatable {
+public struct FuelFillEntry: Sendable, Equatable, Codable {
     public let id: UUID
     public let date: Date
     public let odometer: Double
@@ -43,6 +43,44 @@ public struct FuelFillEntry: Sendable, Equatable {
         self.rollbackApproved = rollbackApproved
         self.createdAt = createdAt ?? date
     }
+
+    /// Rejects values that would poison later sorting or math, such as a damaged backup.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        date = try container.decodeFiniteDate(forKey: .date)
+        odometer = try container.decodeFiniteDouble(forKey: .odometer)
+        quantity = try container.decodeFiniteDouble(forKey: .quantity)
+        totalCost = try container.decodeNonNaNDecimal(forKey: .totalCost)
+        isFull = try container.decode(Bool.self, forKey: .isFull)
+        missedPrevious = try container.decode(Bool.self, forKey: .missedPrevious)
+        rollbackApproved = try container.decode(Bool.self, forKey: .rollbackApproved)
+        createdAt = try container.decodeFiniteDate(forKey: .createdAt)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeFiniteDouble(forKey key: Key) throws -> Double {
+        let value = try decode(Double.self, forKey: key)
+        guard value.isFinite else { throw invalidValue(key, "must be finite") }
+        return value
+    }
+
+    func decodeFiniteDate(forKey key: Key) throws -> Date {
+        let value = try decode(Date.self, forKey: key)
+        guard value.timeIntervalSince1970.isFinite else { throw invalidValue(key, "must be a finite date") }
+        return value
+    }
+
+    func decodeNonNaNDecimal(forKey key: Key) throws -> Decimal {
+        let value = try decode(Decimal.self, forKey: key)
+        guard !value.isNaN else { throw invalidValue(key, "must be a number") }
+        return value
+    }
+
+    func invalidValue(_ key: Key, _ problem: String) -> DecodingError {
+        .dataCorruptedError(forKey: key, in: self, debugDescription: "\(key.stringValue) \(problem)")
+    }
 }
 
 public enum FuelSpanNote: String, Sendable, Equatable {
@@ -69,6 +107,78 @@ public struct FuelSummary: Sendable, Equatable {
     public let weightedAverage: Double?
 }
 
+/// Soft warnings the user can confirm and save anyway.
+public enum OdometerWarning: Sendable, Equatable {
+    case odometerDecreased(previous: Double, current: Double)
+    case largeOdometerJump(delta: Double, threshold: Double)
+}
+
+public enum EntryValidationResult: Sendable, Equatable {
+    case valid
+    case softWarning([OdometerWarning])
+    case hardError(String)
+}
+
+public struct CostSummary: Sendable, Equatable {
+    public let totalSpend: Decimal
+    public let validDistance: Double
+    /// `totalSpend ÷ validDistance` rounded half-up to 2 places, or `nil` without a positive distance.
+    public let costPerDistance: Decimal?
+}
+
+/// Walks sorted odometer readings and separates real travel from resets and typos.
+struct OdometerChain {
+    enum Step: Equatable {
+        case baseline
+        case rollback
+        case zeroDistance
+        case travelled(Double)
+    }
+
+    private var previous: Double?
+    private var baseline: Double?
+
+    /// An unapproved rollback leaves no baseline, so the next reading starts a new one. Otherwise a
+    /// typo such as 10,000 → 1,040 → 10,400 would count thousands of phantom miles.
+    mutating func advance(to odometer: Double, rollbackApproved: Bool) -> Step {
+        defer { previous = odometer }
+        if let previous, odometer < previous {
+            baseline = rollbackApproved ? odometer : nil
+            return .rollback
+        }
+        guard let start = baseline else {
+            baseline = odometer
+            return .baseline
+        }
+        baseline = odometer
+        return odometer > start ? .travelled(odometer - start) : .zeroDistance
+    }
+
+    mutating func breakChain(at odometer: Double, establishBaseline: Bool) {
+        previous = odometer
+        baseline = establishBaseline ? odometer : nil
+    }
+}
+
+/// Canonical `(date, odometer, createdAt)` order. Non-finite keys sort last, because comparing against
+/// `NaN` would otherwise scramble the valid records around it.
+struct CanonicalSortKey: Comparable {
+    let date: Double
+    let odometer: Double
+    let createdAt: Double
+
+    init(date: Date, odometer: Double, createdAt: Date) {
+        func finiteOrLast(_ value: Double) -> Double { value.isFinite ? value : .infinity }
+        self.date = finiteOrLast(date.timeIntervalSinceReferenceDate)
+        self.odometer = finiteOrLast(odometer)
+        self.createdAt = finiteOrLast(createdAt.timeIntervalSinceReferenceDate)
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.date, lhs.odometer, lhs.createdAt) < (rhs.date, rhs.odometer, rhs.createdAt)
+    }
+}
+
 /// Deterministic gas/diesel efficiency engine handling canonical sorting, partial fills, missed fills,
 /// zero-distance stops, odometer rollbacks, and weighted overall averages.
 public enum FuelCalculator: Sendable {
@@ -76,11 +186,7 @@ public enum FuelCalculator: Sendable {
         entries: [FuelFillEntry],
         unitSystem: FuelUnitSystem
     ) -> FuelSummary {
-        let sorted = entries.sorted { lhs, rhs in
-            if lhs.date != rhs.date { return lhs.date < rhs.date }
-            if lhs.odometer != rhs.odometer { return lhs.odometer < rhs.odometer }
-            return lhs.createdAt < rhs.createdAt
-        }
+        let sorted = canonicallySorted(entries)
 
         var results: [FuelSpanResult] = []
         results.reserveCapacity(sorted.count)
@@ -92,7 +198,7 @@ public enum FuelCalculator: Sendable {
         var totalValidQuantity: Double = 0
 
         for entry in sorted {
-            guard entry.quantity > 0, entry.quantity.isFinite, entry.odometer.isFinite else {
+            guard isCalculable(entry) else {
                 results.append(FuelSpanResult(entryID: entry.id, efficiency: nil, deltaDistance: nil, spanQuantity: nil, note: .invalidQuantity))
                 continue
             }
@@ -141,28 +247,100 @@ public enum FuelCalculator: Sendable {
                 continue
             }
 
-            let efficiency = unitSystem.isConsumptionPer100
-                ? (100.0 * spanQty / delta)
-                : (delta / spanQty)
+            let efficiency = Self.efficiency(distance: delta, quantity: spanQty, consumptionPer100: unitSystem.isConsumptionPer100)
             totalValidDistance += delta
             totalValidQuantity += spanQty
             results.append(FuelSpanResult(entryID: entry.id, efficiency: efficiency, deltaDistance: delta, spanQuantity: spanQty, note: nil))
-        }
-
-        let weightedAverage: Double?
-        if totalValidDistance > 0 && totalValidQuantity > 0 {
-            weightedAverage = unitSystem.isConsumptionPer100
-                ? (100.0 * totalValidQuantity / totalValidDistance)
-                : (totalValidDistance / totalValidQuantity)
-        } else {
-            weightedAverage = nil
         }
 
         return FuelSummary(
             results: results,
             totalValidDistance: totalValidDistance,
             totalValidQuantity: totalValidQuantity,
-            weightedAverage: weightedAverage
+            weightedAverage: efficiency(
+                distance: totalValidDistance,
+                quantity: totalValidQuantity,
+                consumptionPer100: unitSystem.isConsumptionPer100
+            )
         )
+    }
+
+    /// Checks one entry before saving. `previousOdometer` is the reading just before it, if any.
+    public static func validateEntry(
+        odometer: Double,
+        quantity: Double,
+        totalCost: Decimal,
+        previousOdometer: Double?,
+        distanceUnit: DistanceUnit
+    ) -> EntryValidationResult {
+        guard odometer.isFinite, odometer >= 0 else {
+            return .hardError("Odometer must be zero or more.")
+        }
+        guard quantity.isFinite, quantity > 0 else {
+            return .hardError("Quantity must be more than zero.")
+        }
+        guard UnitConversions.isFiniteNonNegative(totalCost) else {
+            return .hardError("Total cost must be zero or more.")
+        }
+        guard let previousOdometer, previousOdometer.isFinite else { return .valid }
+
+        if odometer < previousOdometer {
+            return .softWarning([.odometerDecreased(previous: previousOdometer, current: odometer)])
+        }
+        let delta = odometer - previousOdometer
+        let threshold = distanceUnit.largeJumpThreshold
+        return delta > threshold ? .softWarning([.largeOdometerJump(delta: delta, threshold: threshold)]) : .valid
+    }
+
+    /// Total spend over all valid entries, plus `costPerDistance` computed strictly from spend and
+    /// distance across measured non-rollback, non-missed spans (excluding baseline-only stops).
+    public static func calculateCostSummary(entries: [FuelFillEntry]) -> CostSummary {
+        let totalSpend = entries
+            .map(\.totalCost)
+            .filter(UnitConversions.isFiniteNonNegative)
+            .reduce(Decimal(0), +)
+
+        var chain = OdometerChain()
+        var validDistance: Double = 0
+        var measuredSpend: Decimal = 0
+        for entry in canonicallySorted(entries) where isCalculable(entry) {
+            if entry.missedPrevious {
+                // Missed fill breaks the cost-per-distance chain so unlogged distance never dilutes cost/dist.
+                chain.breakChain(at: entry.odometer, establishBaseline: entry.isFull)
+                continue
+            }
+            if case .travelled(let delta) = chain.advance(to: entry.odometer, rollbackApproved: entry.rollbackApproved) {
+                validDistance += delta
+                if UnitConversions.isFiniteNonNegative(entry.totalCost) {
+                    measuredSpend += entry.totalCost
+                }
+            }
+        }
+
+        return CostSummary(
+            totalSpend: totalSpend,
+            validDistance: validDistance,
+            costPerDistance: UnitConversions.costPerDistance(totalCost: measuredSpend, odometerSpan: validDistance)
+        )
+    }
+
+    /// `distance ÷ quantity`, or `100 × quantity ÷ distance`. `nil` instead of zero, negative, `NaN`, or infinity.
+    static func efficiency(distance: Double, quantity: Double, consumptionPer100: Bool) -> Double? {
+        guard distance > 0, quantity > 0 else { return nil }
+        let value = consumptionPer100 ? (100.0 * quantity / distance) : (distance / quantity)
+        return value.isFinite && value > 0 ? value : nil
+    }
+
+    private static func canonicallySorted(_ entries: [FuelFillEntry]) -> [FuelFillEntry] {
+        entries.sorted {
+            CanonicalSortKey(date: $0.date, odometer: $0.odometer, createdAt: $0.createdAt)
+                < CanonicalSortKey(date: $1.date, odometer: $1.odometer, createdAt: $1.createdAt)
+        }
+    }
+
+    private static func isCalculable(_ entry: FuelFillEntry) -> Bool {
+        entry.quantity.isFinite && entry.quantity > 0
+            && entry.odometer.isFinite && entry.odometer >= 0
+            && entry.date.timeIntervalSinceReferenceDate.isFinite
     }
 }

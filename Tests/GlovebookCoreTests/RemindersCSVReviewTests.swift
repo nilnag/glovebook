@@ -1,0 +1,488 @@
+import Foundation
+import XCTest
+@testable import GlovebookCore
+
+private let utc: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    return calendar
+}()
+
+private func day(_ year: Int, _ month: Int, _ day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0) -> Date {
+    utc.date(from: DateComponents(
+        year: year, month: month, day: day, hour: hour, minute: minute, second: second
+    ))!
+}
+
+// MARK: - Maintenance reminders
+
+final class MaintenanceReminderTests: XCTestCase {
+    private func evaluate(
+        months: Int? = nil,
+        distance: Double? = nil,
+        lastDate: Date? = nil,
+        lastOdometer: Double? = nil,
+        now: Date = day(2025, 6, 1),
+        odometer: Double? = nil,
+        km: Bool = false,
+        thresholds: ReminderThresholds = ReminderThresholds()
+    ) -> ReminderEvaluation {
+        MaintenanceReminderEvaluator.evaluate(
+            MaintenanceRuleInput(
+                title: "Oil",
+                intervalMonths: months,
+                intervalDistance: distance,
+                lastServiceDate: lastDate,
+                lastServiceOdometer: lastOdometer
+            ),
+            currentDate: now,
+            currentOdometer: odometer,
+            usesKilometers: km,
+            thresholds: thresholds,
+            calendar: utc
+        )
+    }
+
+    private func distanceStatus(remaining: Double, km: Bool = false) -> ReminderStatus {
+        evaluate(distance: 5_000, lastOdometer: 10_000, odometer: 15_000 - remaining, km: km).status
+    }
+
+    func testStatusPrecedence() {
+        XCTAssertLessThan(ReminderStatus.ok, .soon)
+        XCTAssertLessThan(ReminderStatus.soon, .due)
+        XCTAssertLessThan(ReminderStatus.due, .overdue)
+    }
+
+    func testDefaultThresholds() {
+        let thresholds = ReminderThresholds()
+        XCTAssertEqual(thresholds.soonDays, 30)
+        XCTAssertEqual(thresholds.soonDistance(usesKilometers: false), 500)
+        XCTAssertEqual(thresholds.soonDistance(usesKilometers: true), 800)
+    }
+
+    func testDateOnlyBoundaries() {
+        // Due 2025-07-01.
+        let last = day(2025, 1, 1)
+        let cases: [(Date, Int, ReminderStatus)] = [
+            (day(2025, 5, 31), 31, .ok),
+            (day(2025, 6, 1), 30, .soon),
+            (day(2025, 6, 30), 1, .soon),
+            (day(2025, 7, 1), 0, .due),
+            (day(2025, 7, 2), -1, .overdue),
+        ]
+        for (now, days, status) in cases {
+            let result = evaluate(months: 6, lastDate: last, now: now)
+            XCTAssertEqual(result.dueInDays, days)
+            XCTAssertEqual(result.status, status, "\(days) days")
+            XCTAssertEqual(result.nextDueDate, day(2025, 7, 1))
+            XCTAssertNil(result.dueInDistance)
+            XCTAssertNil(result.nextDueOdometer)
+        }
+    }
+
+    func testDaysCountWholeCalendarDaysNotHours() {
+        let last = day(2025, 1, 1, hour: 8)
+        XCTAssertEqual(evaluate(months: 6, lastDate: last, now: day(2025, 7, 1, hour: 23)).status, .due)
+        XCTAssertEqual(evaluate(months: 6, lastDate: last, now: day(2025, 6, 30, hour: 23)).dueInDays, 1)
+    }
+
+    func testDaysAcrossDaylightSavingChange() {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        func local(_ month: Int, _ day: Int) -> Date {
+            newYork.date(from: DateComponents(year: 2025, month: month, day: day, hour: 12))!
+        }
+        let result = MaintenanceReminderEvaluator.evaluate(
+            MaintenanceRuleInput(title: "Tires", intervalMonths: 1, lastServiceDate: local(2, 10)),
+            currentDate: local(3, 8), currentOdometer: nil, usesKilometers: false, calendar: newYork
+        )
+        XCTAssertEqual(result.dueInDays, 2)
+    }
+
+    func testMileBoundaries() {
+        XCTAssertEqual(distanceStatus(remaining: 500.1), .ok)
+        XCTAssertEqual(distanceStatus(remaining: 500), .soon)
+        XCTAssertEqual(distanceStatus(remaining: 0.1), .soon)
+        XCTAssertEqual(distanceStatus(remaining: 0), .due)
+        XCTAssertEqual(distanceStatus(remaining: -0.1), .overdue)
+    }
+
+    func testKilometerBoundaries() {
+        XCTAssertEqual(distanceStatus(remaining: 800.1, km: true), .ok)
+        XCTAssertEqual(distanceStatus(remaining: 800, km: true), .soon)
+        XCTAssertEqual(distanceStatus(remaining: 800, km: false), .ok)
+    }
+
+    func testDistanceOnlyReportsValues() {
+        let result = evaluate(distance: 5_000, lastOdometer: 10_000, odometer: 12_000)
+        XCTAssertEqual(result.nextDueOdometer, 15_000)
+        XCTAssertEqual(result.dueInDistance, 3_000)
+        XCTAssertNil(result.dueInDays)
+        XCTAssertEqual(result.status, .ok)
+    }
+
+    func testBinaryNoiseDoesNotHideDue() {
+        let result = evaluate(distance: 0.2, lastOdometer: 0.1, odometer: 0.3)
+        XCTAssertEqual(result.dueInDistance, 0)
+        XCTAssertEqual(result.status, .due)
+    }
+
+    func testWhicheverComesFirst() {
+        func combined(now: Date, odometer: Double) -> ReminderStatus {
+            evaluate(
+                months: 6, distance: 5_000, lastDate: day(2025, 1, 1), lastOdometer: 10_000,
+                now: now, odometer: odometer
+            ).status
+        }
+        XCTAssertEqual(combined(now: day(2025, 2, 1), odometer: 11_000), .ok)
+        XCTAssertEqual(combined(now: day(2025, 2, 1), odometer: 15_001), .overdue)
+        XCTAssertEqual(combined(now: day(2025, 7, 2), odometer: 11_000), .overdue)
+        XCTAssertEqual(combined(now: day(2025, 7, 1), odometer: 14_600), .due)
+        XCTAssertEqual(combined(now: day(2025, 6, 15), odometer: 11_000), .soon)
+    }
+
+    func testMonthEndClamping() {
+        XCTAssertEqual(evaluate(months: 1, lastDate: day(2024, 1, 31)).nextDueDate, day(2024, 2, 29))
+        XCTAssertEqual(evaluate(months: 1, lastDate: day(2025, 1, 31)).nextDueDate, day(2025, 2, 28))
+        XCTAssertEqual(evaluate(months: 12, lastDate: day(2024, 2, 29)).nextDueDate, day(2025, 2, 28))
+    }
+
+    func testInvalidIntervalsAreIgnored() {
+        for months in [0, -6, Int.min, Int.max] {
+            let result = evaluate(months: months, lastDate: day(2020, 1, 1))
+            XCTAssertNil(result.nextDueDate)
+            XCTAssertNil(result.dueInDays)
+            XCTAssertEqual(result.status, .ok)
+        }
+        for distance in [0, -5_000, .nan, .infinity] as [Double] {
+            let result = evaluate(distance: distance, lastOdometer: 10_000, odometer: 90_000)
+            XCTAssertNil(result.nextDueOdometer)
+            XCTAssertNil(result.dueInDistance)
+            XCTAssertEqual(result.status, .ok)
+        }
+    }
+
+    func testNonFiniteOrMissingOdometers() {
+        for current in [nil, .nan, .infinity, -.infinity] as [Double?] {
+            let result = evaluate(distance: 5_000, lastOdometer: 10_000, odometer: current)
+            XCTAssertEqual(result.nextDueOdometer, 15_000)
+            XCTAssertNil(result.dueInDistance)
+            XCTAssertEqual(result.status, .ok)
+        }
+        for last in [nil, .nan, .infinity] as [Double?] {
+            XCTAssertNil(evaluate(distance: 5_000, lastOdometer: last, odometer: 90_000).nextDueOdometer)
+        }
+    }
+
+    func testInvalidDistanceStillLetsDateDecide() {
+        let result = evaluate(
+            months: 1, distance: .nan, lastDate: day(2025, 1, 1), lastOdometer: 1, odometer: 2
+        )
+        XCTAssertEqual(result.status, .overdue)
+    }
+
+    func testNegativeThresholdsClampToZero() {
+        let thresholds = ReminderThresholds(soonDays: -5, soonMiles: -1, soonKilometers: .nan)
+        XCTAssertEqual(thresholds.soonDistance(usesKilometers: false), 0)
+        XCTAssertEqual(thresholds.soonDistance(usesKilometers: true), 0)
+        func status(now: Date) -> ReminderStatus {
+            evaluate(months: 1, lastDate: day(2025, 1, 1), now: now, thresholds: thresholds).status
+        }
+        XCTAssertEqual(status(now: day(2025, 1, 31)), .ok)
+        XCTAssertEqual(status(now: day(2025, 2, 1)), .due)
+    }
+
+    func testCodableRoundTrip() throws {
+        let rule = MaintenanceRuleInput(
+            title: "Oil", intervalMonths: 6, intervalDistance: 5_000,
+            lastServiceDate: day(2025, 1, 31), lastServiceOdometer: 12_345.6
+        )
+        let thresholds = ReminderThresholds(soonDays: 14, soonMiles: 250, soonKilometers: 400)
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(MaintenanceRuleInput.self, from: encoder.encode(rule)), rule)
+        XCTAssertEqual(try decoder.decode(ReminderThresholds.self, from: encoder.encode(thresholds)), thresholds)
+        XCTAssertEqual(
+            try decoder.decode([ReminderStatus].self, from: encoder.encode([ReminderStatus.overdue])), [.overdue]
+        )
+    }
+}
+
+// MARK: - CSV parsing and serializing
+
+final class CSVParserTests: XCTestCase {
+    private func assertParseError(
+        _ text: String, line: Int, file: StaticString = #filePath, sourceLine: UInt = #line
+    ) {
+        XCTAssertThrowsError(try CSVEngine.parse(text), file: file, line: sourceLine) { error in
+            XCTAssertEqual((error as? CSVParseError)?.line, line, file: file, line: sourceLine)
+        }
+    }
+
+    func testQuotedCommasQuotesAndNewlines() throws {
+        let document = try CSVEngine.parse("a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\r\n\"one\ntwo\",\"three\r\nfour\"\r\nlast,row\r\n")
+        XCTAssertEqual(document.headers, ["a", "b"])
+        XCTAssertEqual(document.rows, [["x, y", "say \"hi\""], ["one\ntwo", "three\r\nfour"], ["last", "row"]])
+        XCTAssertEqual(document.rowLineNumbers, [2, 3, 6])
+    }
+
+    func testEveryLineEndingWithAndWithoutTrailingNewline() throws {
+        for newline in ["\n", "\r\n", "\r"] {
+            for ending in ["", newline] {
+                let document = try CSVEngine.parse(["a,b", "1,2", "3,"].joined(separator: newline) + ending)
+                XCTAssertEqual(document.rows, [["1", "2"], ["3", ""]])
+                XCTAssertEqual(document.rowLineNumbers, [2, 3])
+            }
+        }
+    }
+
+    func testUTF8AndByteOrderMark() throws {
+        let data = Data([0xEF, 0xBB, 0xBF]) + Data("café,€\nnaïve,🚗\n".utf8)
+        let document = try CSVEngine.parse(String(decoding: data, as: UTF8.self))
+        XCTAssertEqual(document.headers, ["café", "€"])
+        XCTAssertEqual(document.rows, [["naïve", "🚗"]])
+    }
+
+    func testBlankLinesAreSkippedButCounted() throws {
+        let document = try CSVEngine.parse("a\n\n1\n\n\"\"\n")
+        XCTAssertEqual(document.rows, [["1"], [""]])
+        XCTAssertEqual(document.rowLineNumbers, [3, 5])
+    }
+
+    func testEmptyInput() throws {
+        for text in ["", "\u{FEFF}", "\r\n"] {
+            XCTAssertEqual(try CSVEngine.parse(text), CSVDocument(headers: [], rows: [], rowLineNumbers: []))
+        }
+    }
+
+    func testMalformedQuotesReportLine() {
+        assertParseError("a,b\n1,2\n3,\"open\nstill open\n", line: 3)
+        assertParseError("a\n\"line one\nline two\"\n\"open", line: 4)
+        assertParseError("a,b\r\n1,2\r\n3,ab\"c\r\n", line: 3)
+        assertParseError("a\n\"x\"y\n", line: 2)
+        assertParseError("\"", line: 1)
+    }
+
+    func testSerializeQuotesOnlyWhenNeeded() {
+        XCTAssertEqual(
+            CSVEngine.serialize(headers: ["a", "b"], rows: [["x, y", "say \"hi\""], ["1\r\n2", "plain"]]),
+            "a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\r\n\"1\r\n2\",plain\r\n"
+        )
+    }
+
+    func testSerializeRoundTripKeepsLoneEmptyField() throws {
+        let rows = [["a"], [""], ["b"]]
+        XCTAssertEqual(try CSVEngine.parse(CSVEngine.serialize(headers: ["h"], rows: rows)).rows, rows)
+    }
+
+    func testFormulaNeutralization() throws {
+        let unsafe = ["=1+1", "+cmd", "-1+1", "-", "@SUM(A1)", "\tx", "\rx"]
+        let safe = ["-12.50", "+5", "-.5", "-1e-7", "0", "plain", "a=b", ""]
+        func roundTrip(_ row: [String], neutralize: Bool) throws -> [String] {
+            let headers = row.indices.map { "h\($0)" }
+            let text = CSVEngine.serialize(headers: headers, rows: [row], neutralizeFormulas: neutralize)
+            return try CSVEngine.parse(text).rows[0]
+        }
+        XCTAssertEqual(try roundTrip(unsafe, neutralize: true), unsafe.map { "'" + $0 })
+        XCTAssertEqual(try roundTrip(safe, neutralize: true), safe)
+        XCTAssertEqual(try roundTrip(unsafe, neutralize: false), unsafe)
+    }
+}
+
+// MARK: - Fuel import and export
+
+final class FuelCSVTests: XCTestCase {
+    private func importOne(_ text: String, _ preset: CSVImportPreset) throws -> CSVFuelRow {
+        let result = try CSVEngine.importFuelCSV(text, preset: preset)
+        XCTAssertEqual(result.rowErrors, [])
+        XCTAssertEqual(result.rows.count, 1)
+        return try XCTUnwrap(result.rows.first)
+    }
+
+    func testFuellyPreset() throws {
+        let row = try importOne("""
+        car_name,model,mpg,Odometer,miles,Gallons,price,city_percentage,fuelup_date,date_added,tags,notes,missed_fuelup,partial_fuelup,receipt
+        Car,Civic,31.2,12345,310.5,10.123,$35.42,55,2025-03-04,2025-03-05,,"Shell, Main St",1,1,r1.jpg
+        """, .fuelly)
+        XCTAssertEqual(row, CSVFuelRow(
+            date: day(2025, 3, 4), odometer: 12_345, quantity: 10.123, totalCost: Decimal(string: "35.42")!,
+            isFull: false, missedPrevious: true, notes: "Shell, Main St", receiptFilename: "r1.jpg"
+        ))
+    }
+
+    func testFuellyPrefersTotalCostAndNeverReadsCityPercentageAsMoney() throws {
+        let row = try importOne("price,total_cost,date,miles,liters\n3.50,35.00,3/4/25,100,10\n", .fuelly)
+        XCTAssertEqual(row.totalCost, 35)
+        XCTAssertEqual(row.date, day(2025, 3, 4))
+        XCTAssertThrowsError(try CSVEngine.importFuelCSV(
+            "date,odometer,gallons,city_percentage\n2025-01-01,1,1,55\n", preset: .fuelly
+        ))
+    }
+
+    func testRoadTripPreset() throws {
+        let row = try importOne("""
+        Odometer (mi),Date,Fill Amount,Total Cost,Partial,Missed,Note,Receipt
+        "12,345.6",03/04/2025,40.5,"$1,234.56",Partial,No,café €,
+        """, .roadTrip)
+        XCTAssertEqual(row, CSVFuelRow(
+            date: day(2025, 3, 4), odometer: 12_345.6, quantity: 40.5, totalCost: Decimal(string: "1234.56")!,
+            isFull: false, missedPrevious: false, notes: "café €"
+        ))
+    }
+
+    func testGenericPresetAndDefaults() throws {
+        let row = try importOne("DATE,Odometer,kWh,Total Cost\n2025-03-04T10:30:00-05:00,5,42.5,0\n", .generic)
+        XCTAssertEqual(row, CSVFuelRow(
+            date: day(2025, 3, 4, hour: 15, minute: 30), odometer: 5, quantity: 42.5, totalCost: 0
+        ))
+        let flags = try importOne("date,odometer,quantity,cost,full,missed\n2025-03-04,5,1,1,No,YES\n", .generic)
+        XCTAssertFalse(flags.isFull)
+        XCTAssertTrue(flags.missedPrevious)
+    }
+
+    func testDateFormats() throws {
+        let cases: [(String, Date?)] = [
+            ("2025-03-04", day(2025, 3, 4)),
+            ("03/04/2025", day(2025, 3, 4)),
+            ("2024-02-29", day(2024, 2, 29)),
+            ("2025-03-04T01:02:03Z", day(2025, 3, 4, hour: 1, minute: 2, second: 3)),
+            ("2025-03-04 01:02", day(2025, 3, 4, hour: 1, minute: 2)),
+            ("2025-03-04T00:00:00.5Z", day(2025, 3, 4).addingTimeInterval(0.5)),
+            ("2025-03-04T00:00:00+0530", day(2025, 3, 3, hour: 18, minute: 30)),
+            ("2025-02-29", nil),
+            ("13/01/2025", nil),
+            ("2025-03-04T25:00:00Z", nil),
+            ("2025-03-04junk", nil),
+            ("0025-03-04", nil),
+            ("yesterday", nil),
+        ]
+        for (text, expected) in cases {
+            let result = try CSVEngine.importFuelCSV(
+                "date,odometer,quantity,cost\n\(text),1,1,1\n", preset: .generic
+            )
+            XCTAssertEqual(result.rows.first?.date, expected, text)
+            XCTAssertEqual(result.rowErrors.map(\.line), expected == nil ? [2] : [], text)
+        }
+    }
+
+    func testBadRowsReportExactLinesAndKeepGoodRows() throws {
+        let result = try CSVEngine.importFuelCSV("""
+        date,odometer,quantity,total_cost,is_full,notes
+        2025-01-01,100,10,30,true,"two
+        lines"
+        2025-01-02,abc,10,30,true,
+        2025-01-03,300,nan,30,true,
+        2025-01-04,400,0,30,true,
+        2025-01-05,500,10,12abc,true,
+
+        2025-01-06,600,10,,true,
+        ,700,10,30,true,
+        ,,,,,
+        2025-01-07,800,10,30,maybe,
+        2025-01-08,900,10,30,true,cut, short
+        2025-01-09,-1,10,30,true,
+        2025-01-10,1000,"10,123",30,true,
+        2025-01-11,1100
+        2025-01-12,1200,10,30,true,ok
+        """, preset: .generic)
+        XCTAssertEqual(result.rows.map(\.odometer), [100, 1_200])
+        XCTAssertEqual(result.rows.first?.notes, "two\nlines")
+        XCTAssertEqual(result.rowErrors.map(\.line), [4, 5, 6, 7, 9, 10, 12, 13, 14, 15, 16])
+    }
+
+    func testMissingHeaderOrColumnThrows() {
+        for (text, line) in [("", 1), ("\ndate,odometer,quantity\n2025-01-01,1,1\n", 2)] {
+            for preset in CSVImportPreset.allCases {
+                XCTAssertThrowsError(try CSVEngine.importFuelCSV(text, preset: preset)) { error in
+                    XCTAssertEqual((error as? CSVParseError)?.line, line)
+                }
+            }
+        }
+    }
+
+    func testCostKeepsDecimalPrecision() throws {
+        let row = try importOne("date,odometer,quantity,cost\n2025-01-01,1,1,$ 12345678901234567.89\n", .generic)
+        XCTAssertEqual(row.totalCost, Decimal(string: "12345678901234567.89")!)
+    }
+
+    func testExportImportRoundTripIsLossless() throws {
+        let notes = [
+            "", "café, €5 \"deal\"", "line one\r\nline two\nthree\rfour", "=HYPERLINK(\"x\")", "'=quoted",
+            "''-5", "'plain", "-5", "- dash", "  padded  ", "\ttab", "🚗",
+        ]
+        let rows = notes.enumerated().map { index, note in
+            CSVFuelRow(
+                date: Date(timeIntervalSinceReferenceDate: 780_000_000.123456 + Double(index) * 86_399.987654321),
+                odometer: 100_000.1 + Double(index),
+                quantity: 10.123 / Double(index + 1),
+                totalCost: Decimal(string: "35.429")! * Decimal(index),
+                isFull: index.isMultiple(of: 2),
+                missedPrevious: index.isMultiple(of: 3),
+                notes: note,
+                receiptFilename: index.isMultiple(of: 2) ? "-receipt \(index), a.jpg" : nil
+            )
+        } + [CSVFuelRow(date: day(2025, 1, 1), odometer: 0, quantity: 1e-7, totalCost: 0)]
+
+        let result = try CSVEngine.importFuelCSV(CSVEngine.exportFuelCSV(rows), preset: .generic)
+        XCTAssertEqual(result.rowErrors, [])
+        XCTAssertEqual(result.rows, rows)
+    }
+
+    func testExportFormat() {
+        let csv = CSVEngine.exportFuelCSV([
+            CSVFuelRow(
+                date: day(2025, 1, 2), odometer: 12_345, quantity: 10.5,
+                totalCost: Decimal(string: "35.42")!, notes: "=1", receiptFilename: "a.jpg"
+            ),
+        ])
+        XCTAssertEqual(
+            csv,
+            "date,odometer,quantity,total_cost,is_full,missed_previous,notes,receipt_filename\r\n"
+                + "2025-01-02,12345,10.5,35.42,true,false,'=1,a.jpg\r\n"
+        )
+    }
+
+    func testOtherPresetsKeepLeadingApostrophe() throws {
+        let row = try importOne("date,odometer,gallons,price,notes\n2025-01-01,1,1,1,'=x\n", .fuelly)
+        XCTAssertEqual(row.notes, "'=x")
+    }
+}
+
+// MARK: - Review prompt
+
+final class ReviewPromptPolicyTests: XCTestCase {
+    private func decide(
+        entries: Int = 0, binders: Int = 0, debug: Bool = false, testFlight: Bool = false,
+        prompted: Bool = false, succeeded: Bool = true
+    ) -> ReviewPromptDecision {
+        ReviewPromptPolicy.evaluate(ReviewPromptContext(
+            loggedEntryCount: entries, exportedBinderCount: binders, isDebugBuild: debug,
+            isTestFlightOrProvisioned: testFlight, hasPromptedBefore: prompted,
+            justCompletedWithoutError: succeeded
+        ))
+    }
+
+    func testBothWinTriggers() {
+        XCTAssertEqual(decide(entries: 5), .requestReview)
+        XCTAssertEqual(decide(entries: 250), .requestReview)
+        XCTAssertEqual(decide(binders: 1), .requestReview)
+    }
+
+    func testBelowThreshold() {
+        XCTAssertEqual(decide(), .suppressThresholdNotMet)
+        XCTAssertEqual(decide(entries: 4), .suppressThresholdNotMet)
+    }
+
+    func testEverySuppressionReason() {
+        XCTAssertEqual(decide(entries: 5, debug: true), .suppressDebug)
+        XCTAssertEqual(decide(entries: 5, testFlight: true), .suppressTestFlight)
+        XCTAssertEqual(decide(entries: 5, prompted: true), .suppressAlreadyPrompted)
+        XCTAssertEqual(decide(entries: 5, succeeded: false), .suppressAfterErrorOrCancel)
+    }
+
+    func testSuppressionOrder() {
+        XCTAssertEqual(decide(debug: true, testFlight: true, prompted: true, succeeded: false), .suppressDebug)
+        XCTAssertEqual(decide(testFlight: true, prompted: true, succeeded: false), .suppressTestFlight)
+        XCTAssertEqual(decide(prompted: true, succeeded: false), .suppressAlreadyPrompted)
+        XCTAssertEqual(decide(succeeded: false), .suppressAfterErrorOrCancel)
+    }
+}
