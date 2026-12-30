@@ -4,29 +4,124 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — Glovebook</title>
-  <meta name="description" content="Glovebook collects zero personal data, never tracks GPS in the background, and keeps all vehicle records local or in your private iCloud.">
+  <meta name="description" content="Glovebook collects no personal data (Data Not Collected). It never asks for your location and has no ads, accounts, analytics, or developer servers.">
   <link rel="canonical" href="https://nilnag.github.io/glovebook/privacy.html">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Glovebook — Nil Nag">
+  <meta property="og:url" content="https://nilnag.github.io/glovebook/privacy.html">
+  <meta property="og:title" content="Privacy Policy — Glovebook">
+  <meta property="og:description" content="Glovebook collects no personal data. No location access, no ads, no accounts, and no developer servers.">
+  <meta property="og:image" content="https://nilnag.github.io/glovebook/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Glovebook — Open-source car maintenance and fuel log by Nil Nag.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Privacy Policy — Glovebook">
+  <meta name="twitter:description" content="Glovebook collects no personal data. No location access, no ads, no accounts, and no developer servers.">
+  <meta name="twitter:image" content="https://nilnag.github.io/glovebook/og-image.png">
+  <meta name="twitter:image:alt" content="Glovebook — Open-source car maintenance and fuel log by Nil Nag.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="wrap">
-    <nav aria-label="Primary">
-      <a class="brand" href="index.html">Glovebook</a>
-      <div class="nav-links">
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <img src="icon.png" width="30" height="30" alt="">
+        <span>Glovebook</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Home</a>
+        <a href="press.html">Press Kit</a>
         <a href="privacy.html" aria-current="page">Privacy</a>
         <a href="support.html">Support</a>
         <a href="https://nilnag.github.io/">Nil Nag</a>
-      </div>
-    </nav>
-    <main>
+      </nav>
+    </header>
+
+    <main id="main">
       <h1>Privacy Policy</h1>
-      <p><strong>Glovebook collects no personal data (App Store: Data Not Collected).</strong> Nil Nag never tracks your drives in the background. Distance reminders update solely when you log gas, charging, or an odometer reading.</p>
-      <p>Vehicle records and EXIF-stripped receipt photos stay on your device—or inside your own private Apple iCloud container if you turn sync on. Deleting Glovebook removes local sandbox data, but does not erase data you synced to your personal Apple iCloud account.</p>
-      <p>Report privacy or security concerns privately by emailing <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> or using GitHub Private Vulnerability Reporting under <a href="https://github.com/nilnag/glovebook/security">github.com/nilnag/glovebook</a>.</p>
+      <p class="lead">Effective December 29, 2026. The short version: Glovebook collects no personal data (App Store label: <strong>Data Not Collected</strong>). Nil Nag never receives your vehicle records or receipt photos.</p>
+
+      <h2>What stays on your device</h2>
+      <ul class="clean-list">
+        <li><strong>No collection:</strong> Glovebook has no accounts, ads, analytics, crash-reporting SDKs, or developer servers.</li>
+        <li><strong>No location:</strong> Glovebook never asks for GPS or location permission. Distance reminders update only when you log an entry or an odometer reading.</li>
+        <li><strong>Your records:</strong> Vehicles, fill-ups, charges, services, reminders, and receipt photos are stored on your device. If you back up your device with Apple's own backup service, that backup may include them.</li>
+        <li><strong>Photos you choose:</strong> You add receipt photos through Apple's photo picker, so Glovebook sees only the photos you pick.</li>
+        <li><strong>Notifications:</strong> Glovebook asks for notification permission only if you turn on <strong>Date reminders</strong>. Your device schedules them itself.</li>
+      </ul>
+
+      <h2>Optional Private Sync</h2>
+      <p>Private Sync is <strong>off by default</strong>. If you turn it on, your records are stored in your own private Apple iCloud container. Nil Nag has no access to it. Apple handles that data under <a href="https://www.apple.com/legal/privacy/">Apple's Privacy Policy</a>.</p>
+      <ul class="clean-list">
+        <li>Sync covers records only. <strong>Receipt photos do not sync.</strong></li>
+        <li>Records can include a VIN or license plate if you saved one.</li>
+        <li>Sync is for iPhone and iPad. The Mac app and personal open-source builds leave it out.</li>
+      </ul>
+
+      <h2>Receipt photos</h2>
+      <p>When you save a receipt photo, Glovebook makes a smaller JPEG copy without EXIF, GPS, XMP, IPTC, or private TIFF details, and without GIF or JPEG comments. It checks the finished copy, and does not save it if private details remain. It checks photos again when you restore a backup. The original in your photo library does not change.</p>
+      <p><strong>Glovebook does not hide words in the picture.</strong> A receipt can still show a printed VIN, license plate, name, or address.</p>
+
+      <h2>Files you export</h2>
+      <p>You choose where to save each file and who gets it. After that, Glovebook does not control it.</p>
+      <ul class="clean-list">
+        <li><strong>Resale Service Binder PDF:</strong> The VIN, license plate, and receipt photos are off by default. Service costs, shop names, and notes are included, so read the preview before you share it.</li>
+        <li><strong>Backup (<code>.glovebookbackup</code>):</strong> Not encrypted. It includes your receipt photos and any VIN or license plate you saved.</li>
+        <li><strong>CSV:</strong> Includes fill-ups or charges for one vehicle, with your notes.</li>
+      </ul>
+
+      <h2>The one review request</h2>
+      <p>On iPhone and iPad, Glovebook can ask for an App Store rating once. First it uses Apple's StoreKit to check that the app came from the App Store, and Apple may contact its own servers to do this. Nil Nag does not receive the result.</p>
+
+      <h2>Declared Required-Reason APIs (<code>PrivacyInfo.xcprivacy</code>)</h2>
+      <p>Glovebook's privacy manifest sets <code>NSPrivacyTracking</code> to <code>false</code> and lists no tracking domains or collected data types. It declares exactly two Apple API categories:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Apple API Category</th>
+                <th scope="col">Declared Reason</th>
+                <th scope="col">How Glovebook Uses It</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>NSPrivacyAccessedAPICategoryUserDefaults</code></td>
+                <td><code>CA92.1</code></td>
+                <td>Saves app settings on your device: currency, reminder thresholds, the sync and reminder switches, the number of binders you exported, and whether the one review request was used.</td>
+              </tr>
+              <tr>
+                <td><code>NSPrivacyAccessedAPICategoryFileTimestamp</code></td>
+                <td><code>C617.1</code></td>
+                <td>Reads file attributes for receipt photos and backups, to check that each item is a plain file before opening, replacing, or deleting it.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      <h2>Deleting your data</h2>
+      <p>You can delete any entry, reminder, or vehicle in the app. Deleting Glovebook removes the records and receipt photos it stored on that device. It does not remove files you exported. If you used Private Sync, it also does not remove the copy in your iCloud storage, which you can manage in your device's iCloud settings.</p>
+
+      <h2>This website (nilnag.github.io/glovebook)</h2>
+      <p>This static site sets <strong>no cookies</strong> and uses <strong>no JavaScript, analytics, external fonts, or trackers</strong>. GitHub Pages hosts it and may log visitor details, such as IP addresses, under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's Privacy Statement</a>.</p>
+
+      <h2>Check our claims, or report a problem privately</h2>
+      <p>Read the full GNU AGPL-3.0 source code and privacy manifest at <a href="https://github.com/nilnag/glovebook">github.com/nilnag/glovebook</a>. To report a security or privacy problem, email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> or use <strong>GitHub Private Vulnerability Reporting</strong> at <a href="https://github.com/nilnag/glovebook/security">github.com/nilnag/glovebook/security</a>. If you email us, we use your message only to reply and fix the problem. Never post receipts, VINs, or license plates in public issues.</p>
     </main>
-    <footer>
-      <span>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved.</span>
+
+    <footer class="site-footer">
+      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <div class="footer-links">
+        <a href="https://github.com/nilnag/glovebook">GitHub</a>
+        <a href="press.html">Press Kit</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="support.html">Support</a>
+        <a href="https://nilnag.github.io/">Nil Nag</a>
+      </div>
     </footer>
   </div>
 </body>

@@ -3,29 +3,189 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Glovebook — Honest $0.99 Car Maintenance &amp; Fuel Log</title>
-  <meta name="description" content="Car maintenance, service receipts, and real MPG/L-per-100km tracking for iPhone, iPad, and Mac. AGPL-3.0 open source, zero ads, zero background GPS.">
+  <title>Glovebook — Private Car Maintenance &amp; Fuel Log</title>
+  <meta name="description" content="Log fuel, charging, and car service on iPhone, iPad, and Mac. $0.99 paid upfront, AGPL-3.0 open source, no ads, no GPS, and Data Not Collected.">
   <link rel="canonical" href="https://nilnag.github.io/glovebook/">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Glovebook — Nil Nag">
+  <meta property="og:url" content="https://nilnag.github.io/glovebook/">
+  <meta property="og:title" content="Glovebook — Private Car Maintenance &amp; Fuel Log">
+  <meta property="og:description" content="Log fuel, charging, and car service with no ads and no GPS. $0.99 once, AGPL-3.0 open source, Data Not Collected.">
+  <meta property="og:image" content="https://nilnag.github.io/glovebook/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Glovebook — Open-source car maintenance and fuel log by Nil Nag.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Glovebook — Private Car Maintenance &amp; Fuel Log">
+  <meta name="twitter:description" content="Log fuel, charging, and car service with no ads and no GPS. $0.99 once, AGPL-3.0 open source, Data Not Collected.">
+  <meta name="twitter:image" content="https://nilnag.github.io/glovebook/og-image.png">
+  <meta name="twitter:image:alt" content="Glovebook — Open-source car maintenance and fuel log by Nil Nag.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="wrap">
-    <nav aria-label="Primary">
-      <a class="brand" href="index.html">Glovebook</a>
-      <div class="nav-links">
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <img src="icon.png" width="30" height="30" alt="">
+        <span>Glovebook</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html" aria-current="page">Home</a>
+        <a href="press.html">Press Kit</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="support.html">Support</a>
+        <a href="https://nilnag.github.io/">Nil Nag</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <h1>Know your car. Keep the log private.</h1>
+      <p class="lead">Glovebook keeps your fuel, charging, service, and maintenance records in one place on your iPhone, iPad, or Mac. It works offline, never asks for your location, and makes a service history PDF when you sell.</p>
+
+      <div class="cta-row">
+        <a class="button" href="https://github.com/nilnag/glovebook">Inspect source on GitHub</a>
+        <a class="button button-secondary" href="press.html">View Press Kit</a>
+        <a class="button button-secondary" href="support.html">Read Support &amp; FAQ</a>
+      </div>
+
+      <p class="meta-strip">
+        <span>$0.99 paid upfront</span>
+        <span>Data Not Collected</span>
+        <span>AGPL-3.0 source</span>
+        <span>No ads or cookies</span>
+      </p>
+
+      <section aria-labelledby="gallery-heading">
+        <h2 id="gallery-heading">Inside Glovebook</h2>
+        <p class="muted">Five screens: the fill-up form, the resale binder, trust settings, trends, and your garage.</p>
+
+        <div class="gallery-grid">
+          <figure class="shot-card">
+            <img src="screenshots/01-pump.png" width="603" height="1311" alt="Glovebook Log Fill-Up form with odometer, quantity, unit price, and total cost fields, and the last odometer reading shown as a hint.">
+            <figcaption>
+              <strong>1. Log Fill-Ups in 10 Seconds</strong>
+              Enter the odometer, quantity, and price. Glovebook fills in the total or the unit price, and handles partial and missed fill-ups.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/02-binder.png" width="603" height="1311" alt="Glovebook Resale Service Binder preview with the VIN, license plate, and receipt photo switches turned off above the PDF pages.">
+            <figcaption>
+              <strong>2. 1-Tap Resale Service Binder</strong>
+              Turn your service history into a PDF. The VIN, license plate, and receipt photos stay out unless you add them.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/03-trust.png" width="603" height="1311" alt="Glovebook Settings and Trust screen with the Private Sync setting and a Privacy and Trust list that includes No Ads, No GPS or Location, and Data Not Collected.">
+            <figcaption>
+              <strong>3. No Ads. No GPS. Open Source.</strong>
+              No accounts, trackers, or developer servers. Private Sync is optional and off by default.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/04-trends.png" width="603" height="1311" alt="Glovebook Trends screen for a sample car with its weighted average MPG, measured distance, and an efficiency chart.">
+            <figcaption>
+              <strong>4. US, Metric, UK &amp; EV Ready</strong>
+              See MPG, L/100km, km/L, Imperial MPG, mi/kWh, or kWh/100km, as a chart or as a table.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/05-glovebox.png" width="603" height="1311" alt="Glovebook Garage screen with Glovebox Quick-Specs for a sample car, plus Update Odometer, Import CSV, and Backup buttons.">
+            <figcaption>
+              <strong>5. Import Your Fuel-Log CSV</strong>
+              Bring in past fill-ups, save a full backup, and keep oil, tire, and wiper details close by.
+            </figcaption>
+          </figure>
+        </div>
+
+        <p class="note-bar"><strong>Capture note:</strong> These images are illustrative simulator captures with sample data. We will replace them with real-device captures before public release.</p>
+      </section>
+
+      <section aria-labelledby="privacy-heading">
+        <h2 id="privacy-heading">Privacy &amp; Portability</h2>
+        <p class="muted">What Glovebook does with your records, including the limits you should know about.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Topic</th>
+                <th scope="col">What Glovebook does</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Location</td>
+                <td>Glovebook never asks for location permission and does not use Apple's location framework. Distance reminders update when you log an entry or an odometer reading.</td>
+                <td><span class="badge-ok">Never requested</span></td>
+              </tr>
+              <tr>
+                <td>Ads, accounts &amp; servers</td>
+                <td>There are no ads, analytics, accounts, or developer servers. The app has no third-party packages.</td>
+                <td><span class="badge-ok">None</span></td>
+              </tr>
+              <tr>
+                <td>Where records live</td>
+                <td>On your device by default. If you turn on Private Sync on iPhone or iPad, records also go to your own private Apple iCloud container, which Nil Nag cannot open.</td>
+                <td><span class="badge-ok">Local by default</span></td>
+              </tr>
+              <tr>
+                <td>Private Sync limits</td>
+                <td>Receipt photos do not sync. The Mac app and personal open-source builds do not include sync.</td>
+                <td><span class="badge-note">Records only</span></td>
+              </tr>
+              <tr>
+                <td>Receipt photo metadata</td>
+                <td>EXIF, GPS, XMP, IPTC, and private TIFF details are removed, along with GIF and JPEG comments, when you save a photo and when you restore a backup. Words printed on the receipt stay in the picture.</td>
+                <td><span class="badge-ok">Stripped</span></td>
+              </tr>
+              <tr>
+                <td>Resale Service Binder</td>
+                <td>The VIN, license plate, and receipt photos are off by default. If you add receipt photos, they are <strong>not redacted</strong> and may show a printed VIN, plate, name, or address.</td>
+                <td><span class="badge-note">Check photos first</span></td>
+              </tr>
+              <tr>
+                <td>CSV import &amp; export</td>
+                <td>Import generic, Fuelly, and Road Trip column layouts. CSV files hold fill-ups and charges, but not services, reminders, or EV charge levels.</td>
+                <td><span class="badge-ok">No lock-in</span></td>
+              </tr>
+              <tr>
+                <td>Full backup</td>
+                <td>A <code>.glovebookbackup</code> file holds every vehicle, entry, reminder, and receipt photo on your device. It is not encrypted and includes any VIN or plate you saved, so store it somewhere safe.</td>
+                <td><span class="badge-note">Not encrypted</span></td>
+              </tr>
+              <tr>
+                <td>Automated code checks</td>
+                <td>Tests scan <code>Sources/</code> for forbidden APIs and for imports outside an approved list, and check that <code>Package.swift</code> has zero external dependencies. They are a guard, not a proof, so the full source is public too.</td>
+                <td><span class="badge-ok">Public source</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="callout" aria-labelledby="links-heading">
+        <h2 id="links-heading">Check the code, or get an answer</h2>
+        <p>Read the Swift 6 source and <code>PrivacyInfo.xcprivacy</code> on <a href="https://github.com/nilnag/glovebook">GitHub</a>, get icons and screenshots from the <a href="press.html">Press Kit</a>, or read the <a href="privacy.html">Privacy Policy</a> and <a href="support.html">Support FAQ</a>.</p>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <div class="footer-links">
+        <a href="https://github.com/nilnag/glovebook">GitHub</a>
+        <a href="press.html">Press Kit</a>
         <a href="privacy.html">Privacy</a>
         <a href="support.html">Support</a>
         <a href="https://nilnag.github.io/">Nil Nag</a>
       </div>
-    </nav>
-    <main>
-      <h1>Glovebook</h1>
-      <p class="lead">Track oil changes, tires, repair receipts, fill-ups, and real efficiency across US, Metric, UK, and EV units—with zero ads, zero background GPS tracking, and a printable resale binder PDF.</p>
-      <p>$0.99 paid upfront · Data Not Collected · GNU AGPL-3.0 source on <a href="https://github.com/nilnag/glovebook">GitHub</a>.</p>
-    </main>
-    <footer>
-      <span>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved.</span>
     </footer>
   </div>
 </body>
