@@ -159,15 +159,16 @@ extension DataTransferActor {
             // A checksum shows only that a photo is unchanged, not that its location was ever removed.
             incoming.receiptBlobs[name] = try autoreleasepool { try ReceiptImageProcessor.preparedForStorage(data) }
         }
-        let saved = try readRecords()
-        let existing = strategy == .replaceAll ? saved : try attachingReceipts(to: saved).payload
+        _ = try BackupPackageCodec.encode(payload: incoming)
+        let all = try readAllRecords()
+        let existing = strategy == .replaceAll ? all : try attachingReceipts(to: all).payload
         var merged = try BackupPackageCodec.applyRestore(existing: existing, incoming: incoming, strategy: strategy)
-        _ = try BackupPackageCodec.encode(payload: merged)
+        _ = try BackupPackageCodec.encode(payload: visibleRecords(in: merged))
 
         var blobs = merged.receiptBlobs
         if strategy == .mergeByRecordID {
-            merged.fuelEntries = merged.fuelEntries.keepingUnavailableReceipts(of: saved.fuelEntries)
-            merged.serviceEntries = merged.serviceEntries.keepingUnavailableReceipts(of: saved.serviceEntries)
+            merged.fuelEntries = merged.fuelEntries.keepingUnavailableReceipts(of: all.fuelEntries)
+            merged.serviceEntries = merged.serviceEntries.keepingUnavailableReceipts(of: all.serviceEntries)
             // A kept entry may be missing its photo on this device. Use the backup's copy if it has one.
             for name in try referencedReceipts() where blobs[name] == nil {
                 if try receiptIfPresent(name) == nil { blobs[name] = incoming.receiptBlobs[name] }
@@ -182,16 +183,17 @@ extension DataTransferActor {
                 try changeReceipt(name, to: data)
             }
             try modelContext.commit {
-                // Only changed records are written, so a merge does not make every record sync again.
-                try modelContext.upsert(merged.vehicles.changed(since: saved.vehicles), as: VehicleRecord.self)
-                try modelContext.upsertOwned(merged.fuelEntries.changed(since: saved.fuelEntries), as: FuelEntryRecord.self)
+                let isReplace = strategy == .replaceAll
+                // Only changed records are written on merge, so unchanged records do not re-sync and hidden winners stay untouched.
+                try modelContext.upsert(isReplace ? merged.vehicles : merged.vehicles.changed(since: all.vehicles), as: VehicleRecord.self)
+                try modelContext.upsertOwned(isReplace ? merged.fuelEntries : merged.fuelEntries.changed(since: all.fuelEntries), as: FuelEntryRecord.self)
                 try modelContext.upsertOwned(
-                    merged.serviceEntries.changed(since: saved.serviceEntries), as: ServiceEntryRecord.self
+                    isReplace ? merged.serviceEntries : merged.serviceEntries.changed(since: all.serviceEntries), as: ServiceEntryRecord.self
                 )
                 try modelContext.upsertOwned(
-                    merged.maintenanceRules.changed(since: saved.maintenanceRules), as: MaintenanceRuleRecord.self
+                    isReplace ? merged.maintenanceRules : merged.maintenanceRules.changed(since: all.maintenanceRules), as: MaintenanceRuleRecord.self
                 )
-                guard strategy == .replaceAll else { return }
+                guard isReplace else { return }
                 try modelContext.deleteAll(FuelEntryRecord.self, except: merged.fuelEntries)
                 try modelContext.deleteAll(ServiceEntryRecord.self, except: merged.serviceEntries)
                 try modelContext.deleteAll(MaintenanceRuleRecord.self, except: merged.maintenanceRules)
@@ -202,6 +204,19 @@ extension DataTransferActor {
             throw error
         }
         return try loadSnapshot()
+    }
+
+    /// Records whose vehicle is present, with only their receipts, for full backup validation.
+    private func visibleRecords(in payload: BackupPayload) -> BackupPayload {
+        let ids = Set(payload.vehicles.map(\.recordID))
+        let fuel = payload.fuelEntries.filter { ids.contains($0.vehicleID) }
+        let service = payload.serviceEntries.filter { ids.contains($0.vehicleID) }
+        let rules = payload.maintenanceRules.filter { ids.contains($0.vehicleID) }
+        let names = Set(fuel.compactMap(\.receiptFilename) + service.compactMap(\.receiptFilename))
+        return BackupPayload(
+            vehicles: payload.vehicles, fuelEntries: fuel, serviceEntries: service, maintenanceRules: rules,
+            receiptBlobs: payload.receiptBlobs.filter { names.contains($0.key) }
+        )
     }
 
     // MARK: File access

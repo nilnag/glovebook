@@ -133,18 +133,26 @@ public actor DataTransferActor: ModelActor {
 extension DataTransferActor {
     /// The newest copy of every record, without photos. Entries whose vehicle has not synced yet are left out.
     func readRecords() throws -> BackupPayload {
-        let vehicles = try modelContext.newest(VehicleRecord.self)
-        let ids = Set(vehicles.map(\.recordID))
-        func owned<Record: VehicleOwnedRecord>(_ type: Record.Type) throws -> [Record.Snapshot] {
-            try modelContext.newest(type).filter { ids.contains($0.vehicleID) }
-        }
+        let all = try readAllRecords()
+        let ids = Set(all.vehicles.map(\.recordID))
         return BackupPayload(
-            vehicles: vehicles.sorted { ($0.name, $0.recordID.uuidString) < ($1.name, $1.recordID.uuidString) },
-            fuelEntries: try owned(FuelEntryRecord.self).sorted(by: FuelEntrySnapshot.isBefore),
-            serviceEntries: try owned(ServiceEntryRecord.self).sorted {
+            vehicles: all.vehicles,
+            fuelEntries: all.fuelEntries.filter { ids.contains($0.vehicleID) },
+            serviceEntries: all.serviceEntries.filter { ids.contains($0.vehicleID) },
+            maintenanceRules: all.maintenanceRules.filter { ids.contains($0.vehicleID) }
+        )
+    }
+
+    /// The newest copy of every record, including entries whose vehicle has not synced yet.
+    func readAllRecords() throws -> BackupPayload {
+        BackupPayload(
+            vehicles: try modelContext.newest(VehicleRecord.self)
+                .sorted { ($0.name, $0.recordID.uuidString) < ($1.name, $1.recordID.uuidString) },
+            fuelEntries: try modelContext.newest(FuelEntryRecord.self).sorted(by: FuelEntrySnapshot.isBefore),
+            serviceEntries: try modelContext.newest(ServiceEntryRecord.self).sorted {
                 ($0.date, $0.createdAt, $0.recordID.uuidString) < ($1.date, $1.createdAt, $1.recordID.uuidString)
             },
-            maintenanceRules: try owned(MaintenanceRuleRecord.self).sorted {
+            maintenanceRules: try modelContext.newest(MaintenanceRuleRecord.self).sorted {
                 ($0.title, $0.recordID.uuidString) < ($1.title, $1.recordID.uuidString)
             }
         )
