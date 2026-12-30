@@ -6,38 +6,63 @@ extension VehicleSnapshot {
     var energyName: String { isBEV ? String(localized: "Charging") : String(localized: "Fuel") }
 }
 
-struct EfficiencyPoint: Identifiable {
+/// Shared contract for quantitative time-series points segmented across contiguous odometer chains.
+protocol TrendPoint: Identifiable, Sendable {
+    var id: UUID { get }
+    var date: Date { get }
+    var chainSegmentID: Int { get }
+}
+
+struct EfficiencyPoint: TrendPoint, Equatable {
     let id: UUID
     let date: Date
     let value: Double
     /// Set for electric cars only, where some figures are estimates.
     let kind: BEVEfficiencyKind?
+    let chainSegmentID: Int
+
+    init(_ segmented: SegmentedEfficiencyPoint) {
+        self.id = segmented.id
+        self.date = segmented.date
+        self.value = segmented.value
+        self.kind = segmented.kind
+        self.chainSegmentID = segmented.chainSegmentID
+    }
 }
 
-struct CostPoint: Identifiable {
+struct CostPoint: TrendPoint, Equatable {
     let id: UUID
     let date: Date
     let value: Decimal
+    let chainSegmentID: Int
+
+    init(_ segmented: SegmentedCostPoint) {
+        self.id = segmented.id
+        self.date = segmented.date
+        self.value = segmented.value
+        self.chainSegmentID = segmented.chainSegmentID
+    }
 }
 
 /// One bar: a category, or a year split into energy and service.
-struct SpendRow: Identifiable {
+struct SpendRow: Identifiable, Sendable {
     let label: String
     let energy, service: Decimal
     var total: Decimal { energy + service }
     var id: String { label }
 }
 
-struct EntryBadge { var text: String?; var kind: BEVEfficiencyKind?; var note: String? }
+struct EntryBadge: Sendable { var text: String?; var kind: BEVEfficiencyKind?; var note: String? }
 
-/// Figures for one vehicle. All math comes from `GlovebookCore`; this only gathers it for display.
-struct VehicleStats {
+/// Figures for one vehicle. All math and chain segmentation come from `GlovebookCore`; this gathers them for display.
+struct VehicleStats: Sendable {
     var points: [EfficiencyPoint] = []
     var costPoints: [CostPoint] = []
     var average: Double?
     var averageKind: BEVEfficiencyKind?
     var validDistance: Double = 0
     var costPerDistance: Decimal?
+    var exactCostPerDistance: Decimal?
     var totalSpend: Decimal = 0
     var spendByCategory: [SpendRow] = []
     var spendByYear: [SpendRow] = []
@@ -46,68 +71,34 @@ struct VehicleStats {
     init() {}
 
     init(preset: UnitPreset, fuel: [FuelEntrySnapshot], services: [ServiceEntrySnapshot]) {
-        let byID = Dictionary(fuel.map { ($0.recordID, $0) }, uniquingKeysWith: { first, _ in first })
-        var costs = CostSpans()
-        let energySpend: Decimal
-        if let system = preset.fuelUnitSystem {
-            let entries = fuel.map {
-                FuelFillEntry(
-                    id: $0.recordID, date: $0.date, odometer: $0.odometer,
-                    quantity: preset.quantityInEfficiencyUnit($0.quantity), totalCost: $0.totalCost, isFull: $0.isFull,
-                    missedPrevious: $0.missedPrevious, rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
-                )
+        let evaluated = TrendSeriesBuilder.evaluate(preset: preset, fuel: fuel)
+        points = evaluated.efficiencyPoints.map(EfficiencyPoint.init)
+        costPoints = evaluated.costPoints.map(CostPoint.init)
+        average = evaluated.averageEfficiency
+        averageKind = evaluated.averageKind
+        validDistance = evaluated.validDistance
+        costPerDistance = evaluated.costPerDistance
+        exactCostPerDistance = evaluated.exactCostPerDistance
+
+        for entry in fuel {
+            let eff = evaluated.efficiencyByID[entry.recordID]
+            let note: String? = if preset.isBEV {
+                evaluated.bevNotesByID[entry.recordID].flatMap(Self.text)
+            } else {
+                evaluated.fuelNotesByID[entry.recordID].map(Self.text)
             }
-            let summary = FuelCalculator.calculate(entries: entries, unitSystem: system)
-            let cost = FuelCalculator.calculateCostSummary(entries: entries)
-            (average, validDistance) = (summary.weightedAverage, summary.totalValidDistance)
-            (costPerDistance, energySpend) = (cost.costPerDistance, cost.totalSpend)
-            for result in summary.results {
-                guard let entry = byID[result.entryID] else { continue }
-                add(entry, result.efficiency, preset, note: result.note.map(Self.text))
-                switch result.note {
-                case nil: costs.close(entry, distance: result.deltaDistance ?? 0)
-                case .partialPending: costs.accumulate(entry)
-                case .zeroDistance: costs.addToLast(entry)
-                case .invalidQuantity: break
-                case .initialBaseline, .missedBreak, .odometerRollback: costs.restart()
-                }
-            }
-        } else {
-            let sessions = fuel.map {
-                BEVChargeSession(
-                    id: $0.recordID, date: $0.date, odometer: $0.odometer, kWhAdded: $0.quantity,
-                    totalCost: $0.totalCost, startSoCPercent: $0.startSoCPercent, endSoCPercent: $0.endSoCPercent,
-                    rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
-                )
-            }
-            let summary = BEVCalculator.calculate(
-                sessions: sessions, distanceUnit: preset.distanceUnit, consumptionPer100: preset.isConsumptionPer100
+            badges[entry.recordID] = EntryBadge(
+                text: eff.map { Display.efficiency($0.value, preset) },
+                kind: eff?.kind,
+                note: note
             )
-            average = summary.exactEfficiency ?? summary.approximateEfficiency
-            (averageKind, validDistance) = (summary.efficiencyKind, summary.totalValidDistance)
-            (costPerDistance, energySpend) = (summary.costPerDistance, summary.totalChargingCost)
-            // Exact efficiency can span several sessions, so cost is measured from one reading to the next.
-            var previous: Double?
-            for result in summary.results {
-                guard let entry = byID[result.sessionID] else { continue }
-                add(entry, result.efficiency, preset, kind: result.efficiencyKind, note: Self.text(result.note))
-                switch result.note {
-                case .invalidInput: continue
-                case .initialBaseline, .odometerRollback: costs.restart()
-                case .zeroDistance, .matchedSoCSpan, .openRollingOnly:
-                    let distance = previous.map { entry.odometer - $0 } ?? 0
-                    if distance > 0 { costs.close(entry, distance: distance) } else { costs.addToLast(entry) }
-                }
-                previous = entry.odometer
-            }
         }
-        costPoints = costs.points
 
         let categories = Dictionary(grouping: services, by: \.category).map { category, entries in
             SpendRow(label: category.title, energy: 0, service: entries.map(\.totalCost).reduce(0, +))
         }
         let energyLabel = preset.isBEV ? String(localized: "Charging") : String(localized: "Fuel")
-        spendByCategory = (categories + [SpendRow(label: energyLabel, energy: energySpend, service: 0)])
+        spendByCategory = (categories + [SpendRow(label: energyLabel, energy: evaluated.energySpend, service: 0)])
             .filter { $0.total > 0 }
             .sorted { ($1.total, $0.label) < ($0.total, $1.label) }
         totalSpend = spendByCategory.map(\.total).reduce(0, +)
@@ -129,45 +120,6 @@ struct VehicleStats {
         .filter { $0.total > 0 }
     }
 
-    private mutating func add(
-        _ entry: FuelEntrySnapshot, _ value: Double?, _ preset: UnitPreset, kind: BEVEfficiencyKind? = nil, note: String?
-    ) {
-        badges[entry.recordID] = EntryBadge(text: value.map { Display.efficiency($0, preset) }, kind: kind, note: note)
-        if let value { points.append(EfficiencyPoint(id: entry.recordID, date: entry.date, value: value, kind: kind)) }
-    }
-
-    /// Turns each measured stretch into one cost per distance. Partial fills count toward the next full one.
-    private struct CostSpans {
-        private var pending: Decimal = 0
-        private var last: (entry: FuelEntrySnapshot, cost: Decimal, distance: Double)?
-        private(set) var points: [CostPoint] = []
-
-        mutating func restart() { (pending, last) = (0, nil) }
-        mutating func accumulate(_ entry: FuelEntrySnapshot) { pending += entry.totalCost }
-
-        mutating func close(_ entry: FuelEntrySnapshot, distance: Double) {
-            last = (entry, pending + entry.totalCost, distance)
-            pending = 0
-            if let point = lastPoint { points.append(point) }
-        }
-
-        /// A second stop at the same reading paid for distance already driven, so it raises the last figure.
-        mutating func addToLast(_ entry: FuelEntrySnapshot) {
-            last?.cost += pending + entry.totalCost
-            pending = 0
-            if let point = lastPoint, points.last?.id == point.id { points[points.count - 1] = point }
-        }
-
-        private var lastPoint: CostPoint? {
-            // Shortest decimal text, so binary noise never reaches the currency math.
-            guard let last,
-                  let distance = Decimal(string: last.distance.description, locale: Locale(identifier: "en_US_POSIX")),
-                  let value = UnitConversions.calculateCostPerDistance(totalCost: last.cost, distance: distance, scale: 4)
-            else { return nil }
-            return CostPoint(id: last.entry.recordID, date: last.entry.date, value: value)
-        }
-    }
-
     private static func text(_ note: FuelSpanNote) -> String {
         switch note {
         case .invalidQuantity: String(localized: "Check this entry")
@@ -183,6 +135,7 @@ struct VehicleStats {
         switch note {
         case .invalidInput: String(localized: "Check this entry")
         case .initialBaseline: String(localized: "Starting point")
+        case .missedBreak: String(localized: "Calculation restarted")
         case .zeroDistance: String(localized: "No distance yet")
         case .odometerRollback: String(localized: "Odometer went down")
         case .matchedSoCSpan, .openRollingOnly: nil
@@ -190,7 +143,7 @@ struct VehicleStats {
     }
 }
 
-struct RuleStatus: Identifiable {
+struct RuleStatus: Identifiable, Sendable {
     let rule: MaintenanceRuleSnapshot
     let evaluation: ReminderEvaluation
     var id: UUID { rule.recordID }

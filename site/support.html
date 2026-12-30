@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Support &amp; FAQ — Glovebook</title>
-  <meta name="description" content="Answers on fuel economy, partial fill-ups, EV efficiency, CSV import, backups, the resale binder, Private Sync, and units, plus direct support for Glovebook.">
+  <meta name="description" content="Answers on fuel economy, partial fill-ups, EV efficiency, staged CSV import, backups, the resale binder, Private Sync, and units, plus direct support for Glovebook.">
   <link rel="canonical" href="https://nilnag.github.io/glovebook/support.html">
   <link rel="icon" type="image/png" href="icon.png">
   <link rel="apple-touch-icon" href="icon.png">
@@ -29,7 +29,7 @@
   <div class="wrap">
     <header class="site-header">
       <a class="brand" href="index.html">
-        <img src="icon.png" width="30" height="30" alt="">
+        <img src="icon.png" width="32" height="32" alt="">
         <span>Glovebook</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -43,7 +43,12 @@
 
     <main id="main">
       <h1>Support &amp; FAQ</h1>
-      <p class="lead">Answers about fuel economy, EV charging, imports, backups, and privacy. If you need more help, email us. You do not need an account.</p>
+      <p class="lead">Answers about fuel economy, EV charging, staged CSV imports, backups, and privacy on iPhone and iPad. If you need more help, email us. You do not need an account.</p>
+
+      <div class="faq-item">
+        <h2>Which devices does Glovebook v1.0 support?</h2>
+        <p>Glovebook v1.0 ships on <strong>iPhone and iPad</strong> running <strong>iOS 17+ and iPadOS 17+</strong>. Mac App Store distribution and plug-in hybrid dual-fuel ledgers are planned for v1.1 (a local macOS 14+ QA target is included in the open-source repository for offline verification).</p>
+      </div>
 
       <div class="faq-item">
         <h2>How does Glovebook work out my fuel economy?</h2>
@@ -54,48 +59,48 @@
       <div class="faq-item">
         <h2>What should I do about partial or missed fill-ups?</h2>
         <p>Turn on <strong>Partial Fill</strong> if you did not fill the tank. Glovebook adds that fuel to the next full fill-up.</p>
-        <p>Turn on <strong>Missed Previous Fill</strong> if you forgot to log the fill-up before this one. Glovebook then starts a new measurement, so the gap does not distort your results.</p>
+        <p>Turn on <strong>Missed Previous Fill</strong> if you forgot to log the fill-up before this one. Glovebook breaks the connecting chart line and starts a new measurement, so the unlogged gap never distorts your results.</p>
       </div>
 
       <div class="faq-item">
         <h2>What if my odometer reading goes down or jumps?</h2>
-        <p>Glovebook warns you before it saves. If the new reading is lower because the odometer was replaced or reset, choose <strong>Save &amp; Break Chain</strong> to restart the efficiency calculation there. If it is a typing mistake, choose <strong>Fix Reading</strong>.</p>
+        <p>Glovebook warns you before it saves. If the new reading is lower because the odometer was replaced or reset, choose <strong>Save &amp; Break Chain</strong> to restart the efficiency calculation and chart line there. If it is a typing mistake, choose <strong>Fix Reading</strong>.</p>
         <p>You also see a warning for jumps of more than 2,000 miles or 3,200 kilometers. You can still save the entry.</p>
       </div>
 
       <div class="faq-item">
         <h2>Why are some EV results &ldquo;exact&rdquo; and others &ldquo;approximate&rdquo;?</h2>
-        <p>A result is <strong>exact</strong> when two charging sessions end at nearly the same charge level, within 2 percentage points. The energy you added between them then matches the energy you used. To get exact results, enter the end charge level and stop at a similar level each time.</p>
-        <p>Without a match, Glovebook shows an <strong>approximate</strong> rolling figure. It compares distance with energy added, and cannot account for a battery that ended fuller or emptier.</p>
+        <p>A result is <strong>Exact (matched SoC &plusmn;2%)</strong> when two charging sessions end within 2 percentage points of the same charge level, <strong>assuming no unlogged intervening charging sessions occurred</strong>. The energy added between them then matches the energy used.</p>
+        <p>If you skipped logging a charge, turn on <strong>Missed previous charge</strong> on your next entry so Glovebook clears earlier charge-level anchors and starts a clean new span. Without a matched level, Glovebook reports an <strong>Approximate</strong> rolling figure.</p>
       </div>
 
       <div class="faq-item">
-        <h2>How do I import a CSV file?</h2>
-        <p>Open <strong>Garage</strong>, choose your vehicle, and tap <strong>Import CSV</strong>. Then pick a file format:</p>
+        <h2>How do I preview and import a CSV file?</h2>
+        <p>Open <strong>Garage</strong>, <strong>Trends &amp; Binder</strong>, or <strong>Settings &amp; Trust</strong>, choose your vehicle, and tap <strong>Import CSV</strong>. Pick a file format:</p>
         <ul class="clean-list">
           <li><strong>Generic:</strong> needs columns for date, odometer, quantity (or gallons, liters, or kWh), and a total cost or price per unit. Use this for files that Glovebook exported.</li>
           <li><strong>Fuelly:</strong> reads fuel-up date, odometer, gallons or liters, price, and partial and missed fuel-ups. A plain &ldquo;price&rdquo; column is read as price per unit unless you change it.</li>
           <li><strong>Road Trip:</strong> reads date, odometer, fill amount, cost, and full, partial, and missed fill-ups.</li>
         </ul>
-        <p>The column names must be in the first row that is not blank. If your file has title lines or other tables above the fuel table, delete them first. Glovebook skips duplicates and lists any rows it could not read.</p>
+        <p>Choosing a file opens a <strong>Staged Preview</strong> without changing your log. You can review the target vehicle name, unit non-conversion notice, <strong>sample parsed dates</strong>, valid row count, skipped duplicates, and exact 1-based physical line numbers of rejected rows. Nothing is saved unless you tap <strong>Import Valid Rows</strong>.</p>
       </div>
 
       <div class="faq-item">
         <h2>Why were some CSV rows skipped or read incorrectly?</h2>
-        <p>Check the dates and numbers. Glovebook reads dates as year-month-day or month/day/year. <strong>It does not read day-first dates:</strong> 31/12/2026 is skipped, and 05/06/2026 is read as May 6. Use a point for decimals, such as 40.5.</p>
+        <p>Check the sample parsed dates and line numbers in the preview before saving. Glovebook reads dates as year-month-day or month/day/year. <strong>It does not read day-first dates:</strong> 31/12/2026 is rejected, and 05/06/2026 previews as May 6 so you can tap <strong>Cancel</strong> before anything is written. Use a point for decimals, such as 40.5.</p>
         <p>Numbers are read in the vehicle's current units and are not converted, so set the right units before you import.</p>
       </div>
 
       <div class="faq-item">
         <h2>What do CSV files leave out?</h2>
-        <p>CSV files hold fill-ups and charges for one vehicle. They leave out services, reminders, glovebox specs, receipt photos, and EV charge levels. Use a backup to keep everything.</p>
+        <p>CSV files hold fill-ups and charges for one vehicle. They leave out services, reminders, glovebox specs, receipt photos, and EV charge levels. Use a <code>.glovebookbackup</code> file to keep everything.</p>
       </div>
 
       <div class="faq-item">
         <h2>What is the difference between Merge and Replace when I restore a backup?</h2>
         <p><strong>Merge with My Log</strong> keeps everything on your device and adds the backup. If a record is in both, the newer one stays. Glovebook stops the merge if it would mix readings in different units.</p>
         <p><strong>Replace My Log</strong> deletes everything on your device first, then loads the backup. You cannot undo it. If Private Sync is on, it also deletes the records on every device that syncs.</p>
-        <p>A <code>.glovebookbackup</code> file is not encrypted. It includes your receipt photos and any VIN or license plate you saved, so store it somewhere safe.</p>
+        <p>A <code>.glovebookbackup</code> file is verified with SHA-256 checksums before restore, and is not encrypted. It includes your receipt photos and any VIN or license plate you saved, so store it somewhere safe.</p>
       </div>
 
       <div class="faq-item">
@@ -107,8 +112,8 @@
 
       <div class="faq-item">
         <h2>How does Private Sync work, and why can't I turn it on?</h2>
-        <p>Private Sync is optional and off by default. It keeps your records in your own private Apple iCloud storage, so your iPhone and iPad can share one log. Nil Nag cannot see it. Receipt photos do not sync, so save a backup on the device that has them.</p>
-        <p>If Settings says <strong>Not in this build</strong>, you are using the Mac app or a default open-source build. Those keep all data on the device. To move your log, save a backup and restore it on the other device.</p>
+        <p>Private Sync is optional and off by default. Before turning on, Glovebook asks you to confirm: text records go to your own private Apple iCloud storage (which Nil Nag cannot access), while <strong>receipt photos stay on the device that added them</strong>. Save a backup on the device that holds your photos.</p>
+        <p>If Settings says <strong>Not in this build</strong>, you are using a default open-source build (or local macOS QA build). Those keep all data strictly on the device. To move your log, save a backup and restore it on the other device.</p>
       </div>
 
       <div class="faq-item">
@@ -123,13 +128,13 @@
 
       <section class="callout" aria-labelledby="contact-heading">
         <h2 id="contact-heading">Contact us or report a bug</h2>
-        <p>Email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a>, or open a public issue at <a href="https://github.com/nilnag/glovebook/issues">github.com/nilnag/glovebook/issues</a>. Tell us your device model, system version, and the steps that cause the problem. Please leave out VINs, license plates, and receipts.</p>
+        <p>Email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a>, or open a public issue at <a href="https://github.com/nilnag/glovebook/issues">github.com/nilnag/glovebook/issues</a>. Include your device model, system version, any diagnostic code shown by the app, and the steps that cause the problem. Please leave out VINs, license plates, and receipts.</p>
         <p>For a private security or privacy report, use email or <strong>GitHub Private Vulnerability Reporting</strong> at <a href="https://github.com/nilnag/glovebook/security">github.com/nilnag/glovebook/security</a>.</p>
       </section>
     </main>
 
     <footer class="site-footer">
-      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <p>Nil Nag &middot; Honest apps. $0.99. Open source. &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
       <div class="footer-links">
         <a href="https://github.com/nilnag/glovebook">GitHub</a>
         <a href="press.html">Press Kit</a>

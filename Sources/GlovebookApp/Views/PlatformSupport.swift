@@ -12,13 +12,22 @@ typealias PlatformImage = NSImage
 private typealias PlatformColor = NSColor
 #endif
 
-// MARK: - Images
+// MARK: - Images & Pasteboard
 
 func platformImage(cgImage: CGImage) -> PlatformImage {
     #if canImport(UIKit)
     UIImage(cgImage: cgImage)
     #else
     NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    #endif
+}
+
+func copyToPasteboard(_ text: String) {
+    #if canImport(UIKit)
+    UIPasteboard.general.string = text
+    #elseif canImport(AppKit)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
     #endif
 }
 
@@ -32,29 +41,40 @@ extension Image {
     }
 }
 
-// MARK: - Theme
+// MARK: - Theme (Take C 4-Way Native Apple Token Bridge)
 
-/// Adaptive "Garage" palette. Text colors adapt to Dark Mode; `*Button` fills stay dark so white text
-/// keeps at least 4.5:1 contrast in both modes.
+/// 4-way `(light, lightHigh, dark, darkHigh)` semantic palette bridging Nil Nag's Take C Dual-Firing Clay
+/// mineral pigments onto pure native Apple system surfaces (`SF Pro` Dynamic Type and `SF Symbols`).
 enum GarageTheme {
-    static let navy = adaptive(light: 0x1b3448, dark: 0x78a9cc)
-    static let brass = adaptive(light: 0x8a5314, dark: 0xe3a857)
-    static let pine = adaptive(light: 0x205a42, dark: 0x7ac4a1)
-    static let rust = adaptive(light: 0x9a3412, dark: 0xf2a07b)
-    static let crimson = adaptive(light: 0x991b1b, dark: 0xf49a9a)
+    /// Primary signature tint & `"OK"` / Verified status (Onyina Jade).
+    static let jade = adaptive(light: 0x0d5e43, lightHigh: 0x064a33, dark: 0x53cfa0, darkHigh: 0x70f0be)
+    /// `"Soon"` / Caution status (Kiln Gold).
+    static let brass = adaptive(light: 0x754300, lightHigh: 0x593100, dark: 0xf0bc54, darkHigh: 0xffd275)
+    /// `"Due"` status (Fired Terracotta).
+    static let rust = adaptive(light: 0x8c3b08, lightHigh: 0x6b2800, dark: 0xf09a4f, darkHigh: 0xffb878)
+    /// `"Overdue"` / Destructive status (Ember Crimson).
+    static let crimson = adaptive(light: 0x9c1e19, lightHigh: 0x7a100c, dark: 0xff857d, darkHigh: 0xffb8b3)
+    /// Supporting caption ink (>= 6.12:1 standard, >= 7.85:1 Increase Contrast).
+    static let muted = adaptive(light: 0x544840, lightHigh: 0x3a302a, dark: 0xb5aaa0, darkHigh: 0xd8cfc7)
+    /// Neutral secondary accent (Kiln Iron).
+    static let iron = adaptive(light: 0x2c3e4c, lightHigh: 0x192630, dark: 0x8bb8d9, darkHigh: 0xb3d7f2)
 
-    /// Small supporting text. The system secondary color falls below 4.5:1 on white.
-    static let muted = adaptive(light: 0x565b63, dark: 0xaeb3bb)
+    /// Filled CTA & SolidPill dark mineral backgrounds paired with `#FFFFFF` labels (>= 7.65:1 standard, >= 10.32:1 High Contrast).
+    static let jadeButton = adaptiveFill(normal: 0x0d5e43, highContrast: 0x064a33)
+    static let brassButton = adaptiveFill(normal: 0x754300, highContrast: 0x593100)
+    static let rustButton = adaptiveFill(normal: 0x8c3b08, highContrast: 0x6b2800)
+    static let crimsonButton = adaptiveFill(normal: 0x9c1e19, highContrast: 0x7a100c)
+    static let ironButton = adaptiveFill(normal: 0x2c3e4c, highContrast: 0x192630)
 
-    static let navyButton = fixed(0x1b3448)
-    static let brassButton = fixed(0x7d4910)
-    static let pineButton = fixed(0x1e533d)
-    static let rustButton = fixed(0x9a3412)
-    static let crimsonButton = fixed(0x991b1b)
+    /// Semantic aliases preserving domain readability.
+    static var pine: Color { jade }
+    static var pineButton: Color { jadeButton }
+    static var terracotta: Color { rust }
+    static var terracottaButton: Color { rustButton }
 
-    /// Chart marks. This pair passes the color-blind separation and 3:1 surface checks in both modes.
-    static let chartEnergy = adaptive(light: 0x1f6aa5, dark: 0x4a8fc0)
-    static let chartService = adaptive(light: 0xb06a1c, dark: 0xc98a34)
+    /// Swift Charts series (>= 3.28:1 graphical contrast, >= 2.45:1 grayscale luminance ratio, and CVD separation across all 4 modes).
+    static let chartEnergy = adaptive(light: 0x06483e, lightHigh: 0x03332b, dark: 0x74ecc8, darkHigh: 0x96fae0)
+    static let chartService = adaptive(light: 0xd66518, lightHigh: 0xb24b06, dark: 0xca6a28, darkHigh: 0xdf7a32)
 
     #if canImport(UIKit)
     static let screenBackground = Color(uiColor: .systemGroupedBackground)
@@ -72,7 +92,7 @@ enum GarageTheme {
 
     static func accent(for status: ReminderStatus) -> Color {
         switch status {
-        case .ok: pine
+        case .ok: jade
         case .soon: brass
         case .due: rust
         case .overdue: crimson
@@ -81,29 +101,40 @@ enum GarageTheme {
 
     static func fill(for status: ReminderStatus) -> Color {
         switch status {
-        case .ok: pineButton
+        case .ok: jadeButton
         case .soon: brassButton
         case .due: rustButton
         case .overdue: crimsonButton
         }
     }
 
-    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+    private static func adaptive(
+        light: UInt32, lightHigh: UInt32, dark: UInt32, darkHigh: UInt32
+    ) -> Color {
         #if canImport(UIKit)
-        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? platformColor(dark) : platformColor(light) })
+        Color(uiColor: UIColor { traits in
+            let isHigh = traits.accessibilityContrast == .high
+            let hex = traits.userInterfaceStyle == .dark
+                ? (isHigh ? darkHigh : dark)
+                : (isHigh ? lightHigh : light)
+            return platformColor(hex)
+        })
         #else
-        Color(nsColor: NSColor(name: nil) {
-            $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? platformColor(dark) : platformColor(light)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            switch appearance.bestMatch(from: [
+                .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+            ]) {
+            case .accessibilityHighContrastDarkAqua: platformColor(darkHigh)
+            case .darkAqua: platformColor(dark)
+            case .accessibilityHighContrastAqua: platformColor(lightHigh)
+            default: platformColor(light)
+            }
         })
         #endif
     }
 
-    private static func fixed(_ hex: UInt32) -> Color {
-        #if canImport(UIKit)
-        Color(uiColor: platformColor(hex))
-        #else
-        Color(nsColor: platformColor(hex))
-        #endif
+    private static func adaptiveFill(normal: UInt32, highContrast: UInt32) -> Color {
+        adaptive(light: normal, lightHigh: highContrast, dark: normal, darkHigh: highContrast)
     }
 
     private static func platformColor(_ hex: UInt32) -> PlatformColor {
@@ -158,13 +189,91 @@ extension View {
         self
         #endif
     }
+
+    /// Keeps wide iPadOS 17+ canvases comfortable to scan without over-stretching single-column cards or charts.
+    func readableContentWidth(_ maxWidth: CGFloat = 960) -> some View {
+        frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Persistent 1-Tap Global Quick-Log Toolbar
+
+private struct QuickLogToolbarModifier: ViewModifier {
+    @Environment(AppViewModel.self) private var model
+
+    private var primaryLabel: String {
+        guard let vehicle = model.activeVehicle else {
+            return String(localized: "Add First Vehicle")
+        }
+        return vehicle.isBEV ? String(localized: "Log Charge") : String(localized: "Log Fill-Up")
+    }
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    if let vehicle = model.activeVehicle {
+                        model.activeSheet = .fuel(vehicle, nil)
+                    } else {
+                        model.activeSheet = .vehicle(nil)
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel(primaryLabel)
+                .accessibilityHint(
+                    model.activeVehicle.map { String(localized: "Opens quick entry for \($0.name)") }
+                        ?? String(localized: "Adds your first vehicle")
+                )
+                .contextMenu {
+                    if let vehicle = model.activeVehicle {
+                        Button {
+                            model.activeSheet = .fuel(vehicle, nil)
+                        } label: {
+                            Label(
+                                vehicle.isBEV ? "Log Charge" : "Log Fill-Up",
+                                systemImage: vehicle.isBEV ? "bolt.fill" : "fuelpump.fill"
+                            )
+                        }
+                        Button {
+                            model.activeSheet = .service(vehicle, nil)
+                        } label: {
+                            Label("Log Service", systemImage: "wrench.and.screwdriver.fill")
+                        }
+                        Button {
+                            model.activeSheet = .odometer(vehicle)
+                        } label: {
+                            Label("Update Odometer", systemImage: "gauge.with.needle")
+                        }
+                    } else {
+                        Button {
+                            model.activeSheet = .vehicle(nil)
+                        } label: {
+                            Label("Add First Vehicle", systemImage: "car.fill")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Persistent top-trailing `44×44pt` `+` quick-log button shared across `Garage`, `Log`, and `Trends & Binder`.
+    func quickLogToolbar() -> some View {
+        modifier(QuickLogToolbarModifier())
+    }
 }
 
 // MARK: - Shared components
 
-/// White text on a dark fill, at least 44 pt tall. Labels wrap instead of truncating.
+/// White text on a dark mineral fill, at least 44 pt tall. Labels wrap instead of truncating.
 struct FilledButtonStyle: ButtonStyle {
-    var fill: Color = GarageTheme.navyButton
+    var fill: Color = GarageTheme.jadeButton
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -184,7 +293,7 @@ struct FilledButtonStyle: ButtonStyle {
 struct SolidPill: View {
     let text: String
     var systemImage: String?
-    var fill: Color = GarageTheme.navyButton
+    var fill: Color = GarageTheme.ironButton
 
     var body: some View {
         HStack(spacing: 4) {

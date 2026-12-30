@@ -192,7 +192,7 @@ private struct BinderComposer {
                 BEVChargeSession(
                     id: $0.recordID, date: $0.date, odometer: $0.odometer, kWhAdded: $0.quantity,
                     totalCost: $0.totalCost, startSoCPercent: $0.startSoCPercent, endSoCPercent: $0.endSoCPercent,
-                    rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
+                    missedPrevious: $0.missedPrevious, rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
                 )
             }
             let summary = BEVCalculator.calculate(

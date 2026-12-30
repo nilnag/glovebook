@@ -222,9 +222,13 @@ public enum UnitConversions: Sendable {
 
     /// Cost per distance for a `Double` odometer span. Goes through the shortest decimal text, not
     /// `Decimal(Double)`, and trims to 6 places so binary noise never reaches the currency math.
-    static func costPerDistance(totalCost: Decimal, odometerSpan: Double) -> Decimal? {
+    static func costPerDistance(totalCost: Decimal, odometerSpan: Double, scale: Int = 2) -> Decimal? {
         guard odometerSpan.isFinite, odometerSpan > 0,
               let distance = Decimal(string: String(odometerSpan)) else { return nil }
-        return calculateCostPerDistance(totalCost: totalCost, distance: roundCurrencyHalfUp(distance, scale: 6))
+        return calculateCostPerDistance(
+            totalCost: totalCost,
+            distance: roundCurrencyHalfUp(distance, scale: 6),
+            scale: scale
+        )
     }
 }

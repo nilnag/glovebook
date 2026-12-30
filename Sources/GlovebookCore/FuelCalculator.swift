@@ -127,6 +127,21 @@ public struct CostSummary: Sendable, Equatable {
     /// positive distance. The numerator is not `totalSpend`: it leaves out baseline-only stops, whose
     /// fuel was bought before any measured distance.
     public let costPerDistance: Decimal?
+    /// Spend across measured spans ÷ `validDistance`, rounded half-up to 4 places so chart `RuleMark`
+    /// averages align with 4-decimal plotted span points without whole-cent rounding drift.
+    public let exactCostPerDistance: Decimal?
+
+    public init(
+        totalSpend: Decimal,
+        validDistance: Double,
+        costPerDistance: Decimal?,
+        exactCostPerDistance: Decimal? = nil
+    ) {
+        self.totalSpend = totalSpend
+        self.validDistance = validDistance
+        self.costPerDistance = costPerDistance
+        self.exactCostPerDistance = exactCostPerDistance ?? costPerDistance
+    }
 }
 
 /// Walks sorted odometer readings and separates real travel from resets and typos.
@@ -348,7 +363,8 @@ public enum FuelCalculator: Sendable {
         return CostSummary(
             totalSpend: totalSpend,
             validDistance: validDistance,
-            costPerDistance: UnitConversions.costPerDistance(totalCost: measuredSpend, odometerSpan: validDistance)
+            costPerDistance: UnitConversions.costPerDistance(totalCost: measuredSpend, odometerSpan: validDistance, scale: 2),
+            exactCostPerDistance: UnitConversions.costPerDistance(totalCost: measuredSpend, odometerSpan: validDistance, scale: 4)
         )
     }
 

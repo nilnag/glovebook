@@ -10,6 +10,7 @@ public struct BEVChargeSession: Sendable, Equatable, Codable {
     public let totalCost: Decimal
     public let startSoCPercent: Double?
     public let endSoCPercent: Double?
+    public let missedPrevious: Bool
     public let rollbackApproved: Bool
     public let createdAt: Date
 
@@ -21,6 +22,7 @@ public struct BEVChargeSession: Sendable, Equatable, Codable {
         totalCost: Decimal = 0,
         startSoCPercent: Double? = nil,
         endSoCPercent: Double? = nil,
+        missedPrevious: Bool = false,
         rollbackApproved: Bool = false,
         createdAt: Date? = nil
     ) {
@@ -31,6 +33,7 @@ public struct BEVChargeSession: Sendable, Equatable, Codable {
         self.totalCost = totalCost
         self.startSoCPercent = startSoCPercent
         self.endSoCPercent = endSoCPercent
+        self.missedPrevious = missedPrevious
         self.rollbackApproved = rollbackApproved
         self.createdAt = createdAt ?? date
     }
@@ -52,6 +55,7 @@ public struct BEVChargeSession: Sendable, Equatable, Codable {
         totalCost = try container.decodeNonNaNDecimal(forKey: .totalCost)
         startSoCPercent = try decodeSoC(.startSoCPercent)
         endSoCPercent = try decodeSoC(.endSoCPercent)
+        missedPrevious = try container.decodeIfPresent(Bool.self, forKey: .missedPrevious) ?? false
         rollbackApproved = try container.decode(Bool.self, forKey: .rollbackApproved)
         createdAt = try container.decodeFiniteDate(forKey: .createdAt)
     }
@@ -79,6 +83,7 @@ public enum BEVEfficiencyKind: String, Sendable, Equatable {
 public enum BEVSessionNote: String, Sendable, Equatable {
     case invalidInput
     case initialBaseline
+    case missedBreak
     case zeroDistance
     case odometerRollback
     case matchedSoCSpan
@@ -98,12 +103,17 @@ public struct BEVSessionResult: Sendable, Equatable {
 public struct BEVSummary: Sendable, Equatable {
     /// One result per session, in canonical `(date, odometer, createdAt, id)` order.
     public let results: [BEVSessionResult]
-    /// Cost and energy of every valid session, including the first.
+    /// Cost and energy of every valid session, including baseline and chain-break sessions.
     public let totalChargingCost: Decimal
     public let totalKWh: Double
     public let totalValidDistance: Double
-    /// `totalChargingCost ÷ totalValidDistance` rounded half-up to 2 places.
+    /// Measured charging cost ÷ `totalValidDistance`, rounded half-up to 2 places, or `nil` without a
+    /// positive measured distance. Excludes initial and post-break baseline stops, `missedPrevious` breaks,
+    /// and odometer rollbacks whose prior travel was unmeasured.
     public let costPerDistance: Decimal?
+    /// Measured charging cost ÷ `totalValidDistance`, rounded half-up to 4 places so chart `RuleMark`
+    /// averages align with 4-decimal plotted span points without whole-cent rounding drift.
+    public let exactCostPerDistance: Decimal?
     public let exactMatchedDistance: Double
     public let exactMatchedKWh: Double
     public let exactEfficiency: Double?
@@ -148,6 +158,7 @@ public enum BEVCalculator: Sendable {
         var anchors: [Anchor] = []
         var hasTravelledSinceBaseline = false
         var totalCost = Decimal(0)
+        var measuredCost = Decimal(0)
         var totalKWh: Double = 0
         var totalDistance: Double = 0
         var rollingKWh: Double = 0
@@ -209,11 +220,27 @@ public enum BEVCalculator: Sendable {
                 Anchor(odometer: session.odometer, endSoC: $0, cumulativeKWh: totalKWh)
             }
 
-            switch chain.advance(to: session.odometer, rollbackApproved: session.rollbackApproved) {
-            case .rollback:
+            let step = chain.advance(to: session.odometer, rollbackApproved: session.rollbackApproved)
+            if step == .rollback {
                 hasTravelledSinceBaseline = false
                 anchors = session.rollbackApproved ? [anchor].compactMap { $0 } : []
                 record(.odometerRollback)
+                continue
+            }
+
+            if session.missedPrevious {
+                // An unlogged charge occurred before this session: clear all prior SoC anchors,
+                // break the rolling span, and establish a fresh baseline at this odometer reading.
+                chain.breakChain(at: session.odometer, establishBaseline: true)
+                hasTravelledSinceBaseline = false
+                anchors = [anchor].compactMap { $0 }
+                record(.missedBreak)
+                continue
+            }
+
+            switch step {
+            case .rollback:
+                break // Handled above.
 
             case .baseline:
                 hasTravelledSinceBaseline = false
@@ -221,8 +248,11 @@ public enum BEVCalculator: Sendable {
                 record(.initialBaseline)
 
             case .zeroDistance:
-                // Part of the same stop. Its energy counts only if this chain has distance to set it against.
-                if hasTravelledSinceBaseline { rollingKWh += session.kWhAdded }
+                // Part of the same stop. Its energy and cost count only if this chain has distance to set them against.
+                if hasTravelledSinceBaseline {
+                    rollingKWh += session.kWhAdded
+                    measuredCost += session.totalCost
+                }
                 // It can also top the battery back up to a matching level and close an earlier span.
                 if let span = anchor.flatMap(closeMatchedSpan) {
                     recordMatch(span)
@@ -235,6 +265,7 @@ public enum BEVCalculator: Sendable {
                 hasTravelledSinceBaseline = true
                 totalDistance += delta
                 rollingKWh += session.kWhAdded
+                measuredCost += session.totalCost
 
                 if let span = anchor.flatMap(closeMatchedSpan) {
                     recordMatch(span)
@@ -265,7 +296,8 @@ public enum BEVCalculator: Sendable {
             totalChargingCost: totalCost,
             totalKWh: totalKWh,
             totalValidDistance: totalDistance,
-            costPerDistance: UnitConversions.costPerDistance(totalCost: totalCost, odometerSpan: totalDistance),
+            costPerDistance: UnitConversions.costPerDistance(totalCost: measuredCost, odometerSpan: totalDistance, scale: 2),
+            exactCostPerDistance: UnitConversions.costPerDistance(totalCost: measuredCost, odometerSpan: totalDistance, scale: 4),
             exactMatchedDistance: exactDistance,
             exactMatchedKWh: exactKWh,
             exactEfficiency: exactEfficiency,

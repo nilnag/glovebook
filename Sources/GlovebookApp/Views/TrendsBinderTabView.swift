@@ -4,7 +4,12 @@ import SwiftUI
 struct TrendsBinderTabView: View {
     @Environment(AppViewModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showsTable = false
+
+    private var usesTwoColumnFooterCards: Bool {
+        horizontalSizeClass == .regular && !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         NavigationStack {
@@ -14,11 +19,19 @@ struct TrendsBinderTabView: View {
                         VStack(spacing: 14) {
                             summary(vehicle)
                             if showsTable { TrendTables(vehicle: vehicle) } else { TrendCharts(vehicle: vehicle) }
-                            binderCard(vehicle)
-                            transferCard(vehicle)
+                            if usesTwoColumnFooterCards {
+                                HStack(alignment: .top, spacing: 14) {
+                                    binderCard(vehicle)
+                                    transferCard(vehicle)
+                                }
+                            } else {
+                                binderCard(vehicle)
+                                transferCard(vehicle)
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
+                        .readableContentWidth()
                     }
                     .background(GarageTheme.screenBackground)
                 } else {
@@ -33,6 +46,7 @@ struct TrendsBinderTabView: View {
             }
             .navigationTitle("Trends & Binder")
             .inlineNavigationTitle()
+            .quickLogToolbar()
         }
     }
 
@@ -73,7 +87,7 @@ struct TrendsBinderTabView: View {
 
     private func tile(_ title: LocalizedStringResource, _ value: String?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(value ?? "—").font(.title2.bold())
+            Text(value ?? "—").font(.title2.bold().monospacedDigit())
             Text(title).font(.caption).foregroundStyle(GarageTheme.muted)
         }
         .accessibilityElement(children: .ignore)
@@ -89,7 +103,7 @@ struct TrendsBinderTabView: View {
             Text("A PDF of this car’s service history for a buyer. The VIN, license plate, and receipt photos are left out unless you add them. Photos are not redacted.")
                 .font(.subheadline).foregroundStyle(GarageTheme.muted)
             Button { model.activeSheet = .binder(vehicle) } label: { Label("Preview Binder", systemImage: "doc.richtext") }
-                .buttonStyle(FilledButtonStyle())
+                .buttonStyle(FilledButtonStyle(fill: GarageTheme.jadeButton))
         }
         .garageCard()
     }
@@ -113,7 +127,7 @@ struct TrendsBinderTabView: View {
             }
             .disabled(model.isBusy)
         }
-        .buttonStyle(FilledButtonStyle())
+        .buttonStyle(FilledButtonStyle(fill: GarageTheme.ironButton))
         .garageCard()
     }
 }

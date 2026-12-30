@@ -15,6 +15,7 @@ struct FuelEntrySheet: View {
     @State private var odometer: NumberField<Double>
     @State private var quantity: NumberField<Double>
     @State private var unitPrice: String
+    private let initialUnitPrice: String
     @State private var total: NumberField<Decimal>
     @State private var isTotalDerived = false
     @State private var isFull: Bool
@@ -33,9 +34,11 @@ struct FuelEntrySheet: View {
         _odometer = State(initialValue: NumberField(entry?.odometer))
         _quantity = State(initialValue: NumberField(entry?.quantity))
         _total = State(initialValue: NumberField(money: entry?.totalCost))
-        _unitPrice = State(initialValue: entry.map {
+        let derivedPrice = entry.map {
             Self.unitPrice(total: $0.totalCost, quantity: Display.exactField($0.quantity))
-        } ?? "")
+        } ?? ""
+        self.initialUnitPrice = derivedPrice
+        _unitPrice = State(initialValue: derivedPrice)
         _isFull = State(initialValue: entry?.isFull ?? true)
         _missedPrevious = State(initialValue: entry?.missedPrevious ?? false)
         _startSoC = State(initialValue: NumberField(entry?.startSoCPercent))
@@ -44,16 +47,35 @@ struct FuelEntrySheet: View {
         _notes = State(initialValue: entry?.notes ?? "")
     }
 
+    private var hasUnsavedChanges: Bool {
+        let trimmedPrice = unitPrice.trimmingCharacters(in: .whitespacesAndNewlines)
+        return odometer.isModified
+            || quantity.isModified
+            || trimmedPrice != initialUnitPrice
+            || total.isModified
+            || isFull != (entry?.isFull ?? true)
+            || missedPrevious != (entry?.missedPrevious ?? false)
+            || startSoC.isModified
+            || endSoC.isModified
+            || (entry == nil ? date != nil : date != entry?.date)
+            || notes != (entry?.notes ?? "")
+            || receipt.newData != nil
+            || receipt.remove
+    }
+
     var body: some View {
         let preset = vehicle.preset
         NavigationStack {
             Form {
+                VehicleContextHeader(vehicle: vehicle)
                 if let problem { ProblemRow(text: problem) }
                 Section {
                     VStack(alignment: .leading, spacing: 2) {
                         NumberRow("Odometer", text: $odometer.text, unit: preset.distanceUnit.symbol).focused($focus, equals: .odometer)
                         if let last = model.latestOdometer(vehicle.recordID, upTo: entry?.date ?? .distantFuture, excluding: entry?.recordID) {
-                            Text("Last: \(Display.distance(last, preset.distanceUnit))").font(.footnote).foregroundStyle(GarageTheme.muted)
+                            Text("Last: \(Display.distance(last, preset.distanceUnit))")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(GarageTheme.muted)
                         }
                     }
                     NumberRow(vehicle.isBEV ? "Energy added" : "Quantity", text: $quantity.text, unit: preset.quantityUnit.symbol)
@@ -66,15 +88,18 @@ struct FuelEntrySheet: View {
                     if vehicle.isBEV {
                         NumberRow("Start charge", text: $startSoC.text, unit: "%").focused($focus, equals: .startSoC)
                         NumberRow("End charge", text: $endSoC.text, unit: "%").focused($focus, equals: .endSoC)
+                        Toggle("Missed previous charge", isOn: $missedPrevious)
                     } else {
                         Toggle("Partial Fill", isOn: Binding(get: { !isFull }, set: { isFull = !$0 }))
                         Toggle("Missed Previous Fill", isOn: $missedPrevious)
                     }
                 } footer: {
                     Text(
-                        vehicle.isBEV ? "Optional. Ending near the same charge level each time gives an exact efficiency."
+                        vehicle.isBEV
+                            ? "Optional. Ending within ±2% of a prior charge gives Exact (matched SoC ±2%) efficiency, assuming no unlogged intervening charging sessions. Turn on Missed previous charge after an unlogged session to start a new span."
                             : "Leave both off for a full tank. Partial fills count at the next full fill."
                     )
+                    .foregroundStyle(GarageTheme.muted)
                 }
                 Section {
                     DatePicker("Date", selection: Binding(get: { date ?? model.now }, set: { date = $0 }))
@@ -85,7 +110,9 @@ struct FuelEntrySheet: View {
             }
             .editorToolbar(
                 entry != nil ? "Edit Entry" : vehicle.isBEV ? "Log Charge" : "Log Fill-Up",
-                isBusy: model.isBusy || isLoadingPhoto, save: save
+                isBusy: model.isBusy || isLoadingPhoto,
+                hasUnsavedChanges: hasUnsavedChanges,
+                save: save
             )
             .onChange(of: unitPrice) { if focus == .unitPrice { isTotalDerived = true; updatePrices() } }
             .onChange(of: total.text) { if focus == .total { isTotalDerived = false; updatePrices() } }
@@ -148,8 +175,8 @@ struct FuelEntrySheet: View {
         let when = date ?? model.now
         let snapshot = FuelEntrySnapshot(
             recordID: entry?.recordID ?? UUID(), vehicleID: vehicle.recordID, date: when, odometer: reading,
-            quantity: amount, totalCost: cost, isFull: isFull, missedPrevious: missedPrevious, startSoCPercent: start,
-            endSoCPercent: end, notes: notes, receiptFilename: entry?.receiptFilename,
+            quantity: amount, totalCost: cost, isFull: vehicle.isBEV ? true : isFull, missedPrevious: missedPrevious,
+            startSoCPercent: start, endSoCPercent: end, notes: notes, receiptFilename: entry?.receiptFilename,
             receiptExplicitlyRemoved: entry?.receiptExplicitlyRemoved ?? false,
             createdAt: entry?.createdAt ?? Date(), updatedAt: Date()
         )
@@ -208,36 +235,71 @@ struct ServiceEntrySheet: View {
         _notes = State(initialValue: entry?.notes ?? "")
     }
 
+    private var hasUnsavedChanges: Bool {
+        odometer.isModified
+            || category != (entry?.category ?? .oilChange)
+            || title != (entry?.title ?? "")
+            || isDIY != (entry?.isDIY ?? false)
+            || shopName != (entry?.shopName ?? "")
+            || parts.isModified
+            || labor.isModified
+            || total.isModified
+            || (entry == nil ? date != nil : date != entry?.date)
+            || notes != (entry?.notes ?? "")
+            || receipt.newData != nil
+            || receipt.remove
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                VehicleContextHeader(vehicle: vehicle)
                 if let problem { ProblemRow(text: problem) }
-                Section("Service") {
+                Section {
                     Picker("Category", selection: $category) {
                         ForEach(ServiceCategory.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     TextField("Title, such as \(category.title)", text: $title)
                     DatePicker("Date", selection: Binding(get: { date ?? model.now }, set: { date = $0 }), displayedComponents: .date)
                     NumberRow("Odometer (optional)", text: $odometer.text, unit: vehicle.preset.distanceUnit.symbol)
+                } header: {
+                    Text("Service")
+                        .foregroundStyle(GarageTheme.muted)
                 }
-                Section("Who Did the Work") {
+                Section {
                     Picker("Who did the work", selection: $isDIY) {
                         Text("Shop").tag(false)
                         Text("DIY").tag(true)
                     }
                     .pickerStyle(.segmented)
                     if !isDIY { TextField("Shop name (optional)", text: $shopName) }
+                } header: {
+                    Text("Who Did the Work")
+                        .foregroundStyle(GarageTheme.muted)
                 }
-                Section("Cost") {
+                Section {
                     NumberRow("Parts", text: $parts.text, unit: model.currencyCode).focused($focus, equals: .parts)
                     NumberRow("Labor", text: $labor.text, unit: model.currencyCode).focused($focus, equals: .labor)
                     NumberRow("Total", text: $total.text, unit: model.currencyCode)
+                } header: {
+                    Text("Cost")
+                        .foregroundStyle(GarageTheme.muted)
                 }
-                Section("Notes") { TextField("Notes (optional)", text: $notes, axis: .vertical) }
+                Section {
+                    TextField("Notes (optional)", text: $notes, axis: .vertical)
+                } header: {
+                    Text("Notes")
+                        .foregroundStyle(GarageTheme.muted)
+                }
                 ReceiptSection(filename: entry?.receiptFilename, edit: $receipt, isLoadingPhoto: $isLoadingPhoto)
                 if entry != nil { DeleteRow(title: "Delete Service", isConfirming: $isConfirmingDelete, action: delete) }
             }
-            .editorToolbar(entry == nil ? "Log Service" : "Edit Service", isBusy: model.isBusy || isLoadingPhoto, save: save)
+            .editorToolbar(
+                entry == nil ? "Log Service" : "Edit Service",
+                isBusy: model.isBusy || isLoadingPhoto,
+                hasUnsavedChanges: hasUnsavedChanges,
+                save: save
+            )
             .onChange(of: parts.text) { if focus == .parts { sum() } }
             .onChange(of: labor.text) { if focus == .labor { sum() } }
         }

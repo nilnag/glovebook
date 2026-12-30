@@ -153,7 +153,8 @@ final class AppViewModel {
                 iCloudSyncEnabled = false
                 notice = AppNotice(
                     title: "Private Sync Is Off",
-                    message: String(localized: "Sync could not start, so Glovebook opened the records on this device. \(Display.error(error))")
+                    message: String(localized: "Sync could not start, so Glovebook opened the records on this device. \(Display.error(error))"),
+                    diagnosticCode: Display.diagnosticCode(for: error)
                 )
             }
             #if DEBUG
@@ -167,7 +168,10 @@ final class AppViewModel {
             syncReminders()
         } catch {
             store = nil
-            phase = .failed(String(localized: "Nothing was deleted. \(Display.error(error))"))
+            phase = .failed(StoreFailure(
+                message: String(localized: "Nothing was deleted. \(Display.error(error))"),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            ))
         }
     }
 
@@ -219,7 +223,11 @@ final class AppViewModel {
             try await withStore(work)
             return true
         } catch {
-            notice = AppNotice(title: failureTitle, message: Display.error(error, vehicles: vehicles))
+            notice = AppNotice(
+                title: failureTitle,
+                message: Display.error(error, vehicles: vehicles),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            )
             return false
         }
     }
@@ -363,7 +371,11 @@ final class AppViewModel {
         do {
             payload = try await current.exportStoreToPayload()
         } catch {
-            notice = AppNotice(title: "Private Sync Not Changed", message: Display.error(error, vehicles: vehicles))
+            notice = AppNotice(
+                title: "Private Sync Not Changed",
+                message: Display.error(error, vehicles: vehicles),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            )
             return
         }
         do {
@@ -372,12 +384,20 @@ final class AppViewModel {
             toast = enabled ? String(localized: "Private Sync is on") : String(localized: "Private Sync is off")
         } catch {
             let reason = Display.error(error, vehicles: vehicles)
+            let code = Display.diagnosticCode(for: error)
             do {
                 try await reopen(iCloud: previous, keeping: payload)
-                notice = AppNotice(title: "Private Sync Not Changed", message: String(localized: "Your records are unchanged. \(reason)"))
+                notice = AppNotice(
+                    title: "Private Sync Not Changed",
+                    message: String(localized: "Your records are unchanged. \(reason)"),
+                    diagnosticCode: code
+                )
             } catch {
                 let problem = Display.error(error, vehicles: vehicles)
-                phase = .failed(String(localized: "Private Sync could not change, and the log did not reopen. \(problem)"))
+                phase = .failed(StoreFailure(
+                    message: String(localized: "Private Sync could not change, and the log did not reopen. \(problem)"),
+                    diagnosticCode: Display.diagnosticCode(for: error)
+                ))
             }
         }
         syncReminders()

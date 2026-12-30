@@ -644,6 +644,76 @@ final class FuelCSVTests: XCTestCase {
             }
         }
     }
+
+    func testStagedCSVPreviewCountsDuplicatesLineErrorsAndPrioritizesAmbiguousSlashDates() throws {
+        let existing = [
+            FuelEntrySnapshot(
+                recordID: UUID(),
+                vehicleID: UUID(),
+                date: day(2026, 1, 10),
+                odometer: 10_000,
+                quantity: 10,
+                totalCost: 35,
+                notes: "existing",
+                createdAt: day(2026, 1, 10),
+                updatedAt: day(2026, 1, 10)
+            ),
+        ]
+        let csv = """
+        date,odometer,quantity,total_cost,notes
+        2026-01-10,10000,10,35,existing
+        2026-01-15,10300,9.5,33.25,iso
+        01/25/2026,10600,10.2,35.70,unambiguous slash
+
+        03/04/2026,10900,10.0,34.00,ambiguous march fourth
+        2026-03-10,not_a_number,10,35,bad odometer
+        05/06/2026,11200,9.8,34.30,ambiguous may sixth
+        2026-06-01,11500,0,30,zero quantity
+        """
+
+        let staged = try CSVStagingEvaluation(
+            text: csv,
+            preset: .generic,
+            priceMode: .requireExplicit,
+            existing: existing,
+            timeZone: .gmt,
+            maxDateSamples: 3
+        )
+
+        XCTAssertEqual(staged.duplicateCount, 1)
+        XCTAssertEqual(staged.validRows.map(\.odometer), [10_300, 10_600, 10_900, 11_200])
+        XCTAssertEqual(staged.rowErrors.map(\.line), [7, 9])
+
+        // With `maxDateSamples: 3`, both ambiguous MM/dd slash dates (lines 6 & 8) are prioritized alongside line 3.
+        XCTAssertEqual(staged.dateSamples.map(\.line), [3, 6, 8])
+        XCTAssertEqual(staged.dateSamples.map(\.rawText), ["2026-01-15", "03/04/2026", "05/06/2026"])
+        XCTAssertEqual(staged.dateSamples.map(\.isAmbiguousSlashDate), [false, true, true])
+        XCTAssertEqual(staged.dateSamples[1].parsedDate, day(2026, 3, 4))
+    }
+
+    func testLoadedCSVSourceClearsAtomicallyOnUnreadableFollowupAndNeverMixesFilenames() {
+        // Regression test for P2-1: loading file A followed by an unreadable or oversized file B (rawText == nil)
+        // must clear both text and filename atomically so re-staging can never label A's rows with B's name.
+        let fileAText = "date,odometer,quantity,total_cost\n2026-01-15,10300,9.5,33.25\n"
+        var source = LoadedCSVSource.resolve(previous: nil, rawText: fileAText, filename: "car-a.csv")
+        XCTAssertEqual(source, LoadedCSVSource(text: fileAText, filename: "car-a.csv"))
+
+        // Cancelling the file picker keeps file A intact.
+        source = LoadedCSVSource.resolve(previous: source, cancelled: true, rawText: nil, filename: nil)
+        XCTAssertEqual(source, LoadedCSVSource(text: fileAText, filename: "car-a.csv"))
+
+        // Picking unreadable / >16 MB file B yields rawText == nil and filename == "car-b.csv": clears BOTH.
+        source = LoadedCSVSource.resolve(previous: source, rawText: nil, filename: "car-b.csv")
+        XCTAssertNil(source)
+
+        // Half-populated inputs also fail closed to nil.
+        XCTAssertNil(LoadedCSVSource.resolve(previous: LoadedCSVSource(text: fileAText, filename: "car-a.csv"), rawText: fileAText, filename: nil))
+
+        // A readable file C whose header needs a price-mode choice updates BOTH text and filename together.
+        let fileCText = "date,odometer,gallons,price\n2026-02-01,10600,10.0,3.50\n"
+        source = LoadedCSVSource.resolve(previous: source, rawText: fileCText, filename: "car-c.csv")
+        XCTAssertEqual(source, LoadedCSVSource(text: fileCText, filename: "car-c.csv"))
+    }
 }
 
 // MARK: - Review prompt

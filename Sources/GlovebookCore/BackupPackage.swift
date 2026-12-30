@@ -395,11 +395,15 @@ public enum BackupPackageCodec: Sendable {
     }
 
     /// Both inputs should already be validated. Merging keeps the newer `updatedAt`; incoming wins ties.
-    /// An incoming image that shares a name with a different kept image is renamed, so neither is lost.
+    /// An incoming image that shares a name with a different kept image (or a reserved unavailable receipt name)
+    /// is renamed case-insensitively, so neither is lost or aliased.
     /// A newer incoming entry without a photo keeps the existing photo, unless it was removed on purpose.
     /// Throws `incompatibleVehicleUnits` if a merge would mix readings in different units.
     public static func applyRestore(
-        existing: BackupPayload, incoming: BackupPayload, strategy: BackupMergeStrategy
+        existing: BackupPayload,
+        incoming: BackupPayload,
+        strategy: BackupMergeStrategy,
+        reservedReceiptNames: Set<String> = []
     ) throws -> BackupPayload {
         switch strategy {
         case .replaceAll:
@@ -435,8 +439,9 @@ public enum BackupPackageCodec: Sendable {
                 if mixesFuel || mixesDistance { throw BackupValidationError.incompatibleVehicleUnits(id) }
             }
 
-            // Existing records claim their names first, so an incoming record can never replace their images.
-            var linker = ReceiptLinker()
+            // Existing records claim their names first, and any unavailable local/hidden receipt names
+            // stay reserved case-insensitively so an incoming record can never replace or alias them.
+            var linker = ReceiptLinker(reservedNames: reservedReceiptNames)
             for fromIncoming in [false, true] {
                 let own = fromIncoming ? incoming.receiptBlobs : existing.receiptBlobs
                 let other = fromIncoming ? existing.receiptBlobs : incoming.receiptBlobs
@@ -595,10 +600,16 @@ public enum BackupPackageCodec: Sendable {
         }
     }
 
-    /// Gives each distinct receipt image its own filename, ignoring case. Identical images share one file.
+    /// Gives each distinct receipt image its own filename, ignoring case. Identical images share one file,
+    /// while reserved names from unavailable local/hidden records are never handed out to incoming blobs.
     private struct ReceiptLinker {
         private(set) var blobs: [String: Data] = [:]
         private var claimedNames: [String: String] = [:]
+        private let reservedLowercased: Set<String>
+
+        init(reservedNames: Set<String> = []) {
+            self.reservedLowercased = Set(reservedNames.map { $0.lowercased() })
+        }
 
         mutating func relink<Record: ReceiptRecord>(
             _ merged: inout Merged<Record>, fromIncoming: Bool, blob: (String) -> Data?
@@ -615,14 +626,18 @@ public enum BackupPackageCodec: Sendable {
 
         private mutating func claim(_ name: String, _ data: Data) -> String {
             var (candidate, attempt) = (name, 0)
-            while let owner = claimedNames[candidate.lowercased()] {
-                if blobs[owner] == data { return owner }
+            while true {
+                let lower = candidate.lowercased()
+                if let owner = claimedNames[lower] {
+                    if blobs[owner] == data { return owner }
+                } else if !reservedLowercased.contains(lower) {
+                    claimedNames[lower] = candidate
+                    blobs[candidate] = data
+                    return candidate
+                }
                 attempt += 1
                 candidate = Self.deterministicRenamedReceipt(original: name, blob: data, attempt: attempt)
             }
-            claimedNames[candidate.lowercased()] = candidate
-            blobs[candidate] = data
-            return candidate
         }
 
         /// `scan.jpg` becomes `scan-<hash>.jpg`, then `scan-<hash>-2.jpg`, always within 128 bytes.

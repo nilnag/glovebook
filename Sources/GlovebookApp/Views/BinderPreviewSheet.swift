@@ -18,6 +18,7 @@ struct BinderPreviewSheet: View {
     @State private var toggles = BinderToggles()
     @State private var rendered: Rendered?
     @State private var problem: String?
+    @State private var diagnosticCode: String?
     @State private var isExporting = false
     @State private var showsLargePages = false
 
@@ -49,6 +50,7 @@ struct BinderPreviewSheet: View {
                     pages
                 }
                 .padding(16)
+                .readableContentWidth()
             }
             .background(GarageTheme.screenBackground)
             .navigationTitle("Resale Service Binder")
@@ -58,7 +60,7 @@ struct BinderPreviewSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 Button { isExporting = true } label: { Label("Export PDF", systemImage: "square.and.arrow.up") }
-                    .buttonStyle(FilledButtonStyle())
+                    .buttonStyle(FilledButtonStyle(fill: GarageTheme.jadeButton))
                     .disabled(current == nil)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -78,7 +80,7 @@ struct BinderPreviewSheet: View {
     @ViewBuilder private var pages: some View {
         if let current {
             HStack {
-                Text("\(current.pageCount) pages").font(.subheadline.weight(.semibold))
+                Text("\(current.pageCount) pages").font(.subheadline.weight(.semibold).monospacedDigit())
                 Spacer()
                 Button(showsLargePages ? "Smaller Pages" : "Larger Pages") { showsLargePages.toggle() }.frame(minHeight: 44)
             }
@@ -88,8 +90,14 @@ struct BinderPreviewSheet: View {
                 }
             }
         } else if let problem {
-            ProblemRow(text: problem)
-            Button("Try Again") { Task { await render() } }.buttonStyle(FilledButtonStyle())
+            VStack(alignment: .leading, spacing: 10) {
+                ProblemRow(text: problem)
+                if let diagnosticCode {
+                    DiagnosticCodeRow(code: diagnosticCode)
+                }
+                Button("Try Again") { Task { await render() } }.buttonStyle(FilledButtonStyle())
+            }
+            .garageCard()
         } else {
             ProgressView("Making your binder…").frame(maxWidth: .infinity, minHeight: 200)
         }
@@ -98,6 +106,7 @@ struct BinderPreviewSheet: View {
     private func render() async {
         let requested = toggles
         problem = nil
+        diagnosticCode = nil
         do {
             let data = try await model.renderBinder(vehicle.recordID, toggles: requested)
             let pageCount = await Task.detached { PDFPageImage.document(data)?.numberOfPages ?? 0 }.value
@@ -107,6 +116,7 @@ struct BinderPreviewSheet: View {
         } catch {
             guard !Task.isCancelled else { return }
             problem = String(localized: "The binder could not be made. \(Display.error(error))")
+            diagnosticCode = Display.diagnosticCode(for: error)
         }
     }
 }

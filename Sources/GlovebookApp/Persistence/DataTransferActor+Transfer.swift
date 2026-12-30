@@ -29,6 +29,67 @@ extension DataTransferActor {
         return text
     }
 
+    /// Reads, parses, and stages a CSV file for user preview without mutating `SwiftData` or receipt files.
+    public func stageCSVImport(
+        at url: URL,
+        intoVehicleID vehicleID: UUID,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode,
+        timeZone: TimeZone = .current
+    ) throws -> StagedCSVImport {
+        let text = try readCSVText(at: url)
+        return try stageCSVImport(
+            text: text,
+            sourceFilename: url.lastPathComponent,
+            intoVehicleID: vehicleID,
+            preset: preset,
+            priceMode: priceMode,
+            timeZone: timeZone
+        )
+    }
+
+    /// Parses and stages raw CSV text against a target vehicle without mutating `SwiftData` or receipt files.
+    public func stageCSVImport(
+        text: String,
+        sourceFilename: String = "import.csv",
+        intoVehicleID vehicleID: UUID,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode,
+        timeZone: TimeZone = .current
+    ) throws -> StagedCSVImport {
+        let owner = try vehicle(vehicleID)
+        let existing = try readRecords().fuelEntries.filter { $0.vehicleID == vehicleID }
+        let staged = try CSVStagingEvaluation(
+            text: text, preset: preset, priceMode: priceMode, existing: existing, timeZone: timeZone
+        )
+        let spelling = Dictionary(try referencedReceipts().map { ($0.lowercased(), $0) }) { min($0, $1) }
+        var unresolvedNames = Set<String>()
+        for name in staged.validRows.compactMap(\.receiptFilename) {
+            let resolved = spelling[name.lowercased()] ?? name
+            if try receiptIfPresent(resolved) == nil {
+                unresolvedNames.insert(resolved.lowercased())
+            }
+        }
+        return StagedCSVImport(
+            vehicleID: vehicleID,
+            vehicleName: owner.name,
+            sourceFilename: sourceFilename,
+            rawText: text,
+            preset: preset,
+            priceMode: priceMode,
+            validRows: staged.validRows,
+            duplicateCount: staged.duplicateCount,
+            unresolvedReceiptCount: unresolvedNames.count,
+            dateSamples: staged.dateSamples,
+            rowErrors: staged.rowErrors
+        )
+    }
+
+    /// Commits a previously staged CSV import when the user explicitly confirms `Import Valid Rows`.
+    public func commitCSVImport(_ staged: StagedCSVImport) throws -> CSVImportPersistenceResult {
+        try importFuelRowsWithReport(staged.validRows, intoVehicleID: staged.vehicleID)
+    }
+
     public func importFuelRows(_ rows: [CSVFuelRow], intoVehicleID vehicleID: UUID) throws -> Int {
         try importFuelRowsWithReport(rows, intoVehicleID: vehicleID).importedCount
     }
@@ -38,6 +99,9 @@ extension DataTransferActor {
         _ rows: [CSVFuelRow], intoVehicleID vehicleID: UUID
     ) throws -> CSVImportPersistenceResult {
         let owner = try vehicle(vehicleID)
+        guard !rows.isEmpty else {
+            return CSVImportPersistenceResult(importedCount: 0, unresolvedReceiptCount: 0)
+        }
         // `a.jpg` and `A.jpg` can be one file, and a backup refuses to hold both, so the first spelling wins.
         var spelling = Dictionary(try referencedReceipts().map { ($0.lowercased(), $0) }) { min($0, $1) }
         var names = Set<String>()
@@ -123,21 +187,152 @@ extension DataTransferActor {
     private func attachingReceipts(to records: BackupPayload) throws -> (payload: BackupPayload, missing: Set<String>) {
         var payload = records
         var blobs: [String: Data] = [:]
+        var canonicalByLower: [String: String] = [:]
         var missing = Set<String>()
-        func attach<Entry: ReceiptSnapshot>(_ entry: Entry) throws -> Entry {
-            guard let name = entry.receiptFilename, blobs[name] == nil else { return entry }
-            guard let data = try receiptIfPresent(name) else {
-                missing.insert(name)
-                // Not marked as removed, so merging this backup never deletes the photo somewhere else.
-                return entry.withReceipt(nil, explicitlyRemoved: false)
-            }
-            blobs[name] = data
-            return entry
+
+        var fuel: [FuelEntrySnapshot] = []
+        fuel.reserveCapacity(payload.fuelEntries.count)
+        for entry in payload.fuelEntries {
+            fuel.append(try attachReceiptIfAvailable(
+                entry, blobs: &blobs, canonicalByLower: &canonicalByLower, missing: &missing
+            ))
         }
-        payload.fuelEntries = try payload.fuelEntries.map(attach)
-        payload.serviceEntries = try payload.serviceEntries.map(attach)
+
+        var services: [ServiceEntrySnapshot] = []
+        services.reserveCapacity(payload.serviceEntries.count)
+        for entry in payload.serviceEntries {
+            services.append(try attachReceiptIfAvailable(
+                entry, blobs: &blobs, canonicalByLower: &canonicalByLower, missing: &missing
+            ))
+        }
+
+        payload.fuelEntries = fuel
+        payload.serviceEntries = services
         payload.receiptBlobs = blobs
         return (payload, missing)
+    }
+
+    private func attachReceiptIfAvailable<Entry: ReceiptSnapshot>(
+        _ entry: Entry,
+        blobs: inout [String: Data],
+        canonicalByLower: inout [String: String],
+        missing: inout Set<String>
+    ) throws -> Entry {
+        guard let name = entry.receiptFilename else { return entry }
+        let lower = name.lowercased()
+        if let canonical = canonicalByLower[lower] {
+            return canonical == name ? entry : entry.withReceipt(canonical, explicitlyRemoved: false)
+        }
+        guard let data = try receiptIfPresent(name) else {
+            missing.insert(name)
+            // Not marked as removed, so merging this backup never deletes the photo somewhere else.
+            return entry.withReceipt(nil, explicitlyRemoved: false)
+        }
+        canonicalByLower[lower] = name
+        blobs[name] = data
+        return entry
+    }
+
+    /// Prepares existing local + hidden records for `.mergeByRecordID`:
+    /// 1. Attaches on-disk receipt blobs first.
+    /// 2. Heals missing local receipts ONLY when `incoming` carries the matching `recordID` with a case-matching
+    ///    receipt filename (`matching-receipt recovery`).
+    /// 3. Reserves all remaining surviving unavailable receipt names case-insensitively (`FU-005`) so unrelated
+    ///    incoming records with `THEIRS.jpg` never overwrite or alias a hidden/local record waiting for `theirs.jpg`.
+    private func prepareExistingForMerge(
+        all: BackupPayload, incoming: BackupPayload
+    ) throws -> (existing: BackupPayload, reservedUnavailableNames: Set<String>) {
+        var payload = all
+        var blobs: [String: Data] = [:]
+        var canonicalByLower: [String: String] = [:]
+        var reserved = Set<String>()
+
+        let incomingFuelByID = Dictionary(incoming.fuelEntries.map { ($0.recordID, $0) }) { $1 }
+        let incomingServiceByID = Dictionary(incoming.serviceEntries.map { ($0.recordID, $0) }) { $1 }
+
+        // Pass 1: claim all receipts already present on disk so on-disk files always keep priority.
+        for name in (all.fuelEntries.compactMap(\.receiptFilename) + all.serviceEntries.compactMap(\.receiptFilename)) {
+            let lower = name.lowercased()
+            guard canonicalByLower[lower] == nil, let data = try receiptIfPresent(name) else { continue }
+            canonicalByLower[lower] = name
+            blobs[name] = data
+        }
+
+        // Pass 2: recover missing local receipts from matching `recordID`s in `incoming` across ALL fuel and
+        // service entries first, so an earlier unmatched entry sharing the same missing photo never reserves
+        // the filename before a later matching entry recovers it.
+        func recoverMatchingReceipt<Entry: ReceiptSnapshot>(_ entry: Entry, incomingByID: [UUID: Entry]) {
+            guard let name = entry.receiptFilename else { return }
+            let lower = name.lowercased()
+            guard canonicalByLower[lower] == nil,
+                  let incRecord = incomingByID[entry.recordID],
+                  let incName = incRecord.receiptFilename,
+                  incName.lowercased() == lower,
+                  let recoveredData = incoming.receiptBlobs[incName]
+            else { return }
+            canonicalByLower[lower] = name
+            blobs[name] = recoveredData
+        }
+        for entry in all.fuelEntries {
+            recoverMatchingReceipt(entry, incomingByID: incomingFuelByID)
+        }
+        for entry in all.serviceEntries {
+            recoverMatchingReceipt(entry, incomingByID: incomingServiceByID)
+        }
+
+        // Pass 3: attach claimed/recovered receipts to each entry and reserve only remaining unclaimed
+        // unavailable filenames so unrelated incoming records cannot overwrite or alias them.
+        var resolvedFuel: [FuelEntrySnapshot] = []
+        resolvedFuel.reserveCapacity(all.fuelEntries.count)
+        for entry in all.fuelEntries {
+            resolvedFuel.append(resolveEntryForMerge(
+                entry,
+                incomingByID: incomingFuelByID,
+                canonicalByLower: canonicalByLower,
+                reserved: &reserved
+            ))
+        }
+
+        var resolvedService: [ServiceEntrySnapshot] = []
+        resolvedService.reserveCapacity(all.serviceEntries.count)
+        for entry in all.serviceEntries {
+            resolvedService.append(resolveEntryForMerge(
+                entry,
+                incomingByID: incomingServiceByID,
+                canonicalByLower: canonicalByLower,
+                reserved: &reserved
+            ))
+        }
+
+        payload.fuelEntries = resolvedFuel
+        payload.serviceEntries = resolvedService
+        payload.receiptBlobs = blobs
+        return (payload, reserved)
+    }
+
+    private func resolveEntryForMerge<Entry: ReceiptSnapshot>(
+        _ entry: Entry,
+        incomingByID: [UUID: Entry],
+        canonicalByLower: [String: String],
+        reserved: inout Set<String>
+    ) -> Entry {
+        guard let name = entry.receiptFilename else { return entry }
+        let lower = name.lowercased()
+
+        if let canonical = canonicalByLower[lower] {
+            return canonical == name ? entry : entry.withReceipt(canonical, explicitlyRemoved: false)
+        }
+
+        let survives: Bool
+        if let incRecord = incomingByID[entry.recordID], incRecord.updatedAt >= entry.updatedAt {
+            survives = incRecord.receiptFilename == nil && !incRecord.receiptExplicitlyRemoved
+        } else {
+            survives = true
+        }
+        if survives {
+            reserved.insert(name)
+        }
+        return entry.withReceipt(nil, explicitlyRemoved: false)
     }
 
     // MARK: Backup restore
@@ -161,18 +356,27 @@ extension DataTransferActor {
         }
         _ = try BackupPackageCodec.encode(payload: incoming)
         let all = try readAllRecords()
-        let existing = strategy == .replaceAll ? all : try attachingReceipts(to: all).payload
-        var merged = try BackupPackageCodec.applyRestore(existing: existing, incoming: incoming, strategy: strategy)
+
+        let existing: BackupPayload
+        let reservedUnavailableNames: Set<String>
+        if strategy == .replaceAll {
+            (existing, reservedUnavailableNames) = (all, [])
+        } else {
+            (existing, reservedUnavailableNames) = try prepareExistingForMerge(all: all, incoming: incoming)
+        }
+
+        var merged = try BackupPackageCodec.applyRestore(
+            existing: existing,
+            incoming: incoming,
+            strategy: strategy,
+            reservedReceiptNames: reservedUnavailableNames
+        )
         _ = try BackupPackageCodec.encode(payload: visibleRecords(in: merged))
 
-        var blobs = merged.receiptBlobs
+        let blobs = merged.receiptBlobs
         if strategy == .mergeByRecordID {
             merged.fuelEntries = merged.fuelEntries.keepingUnavailableReceipts(of: all.fuelEntries)
             merged.serviceEntries = merged.serviceEntries.keepingUnavailableReceipts(of: all.serviceEntries)
-            // A kept entry may be missing its photo on this device. Use the backup's copy if it has one.
-            for name in try referencedReceipts() where blobs[name] == nil {
-                if try receiptIfPresent(name) == nil { blobs[name] = incoming.receiptBlobs[name] }
-            }
         }
         var replaced: [(name: String, data: Data?)] = []
         do {

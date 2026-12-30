@@ -1,6 +1,38 @@
+import GlovebookCore
 import SwiftUI
 
 // MARK: - Form parts shared by every editor
+
+/// Prominent active-vehicle context banner at the top of entry, odometer, reminder, and import sheets
+/// so multi-vehicle owners never log or import to the wrong car.
+struct VehicleContextHeader: View {
+    let vehicle: VehicleSnapshot
+
+    var body: some View {
+        Section {
+            AdaptiveRow {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vehicle.name)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text(vehicle.preset.displayName)
+                            .font(.caption)
+                            .foregroundStyle(GarageTheme.muted)
+                    }
+                } icon: {
+                    Image(systemName: vehicle.isBEV ? "bolt.car.fill" : "car.fill")
+                        .foregroundStyle(GarageTheme.jade)
+                }
+                Spacer(minLength: 0)
+                SolidPill(text: vehicle.preset.efficiencyUnitSymbol, fill: GarageTheme.ironButton)
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
+    }
+}
 
 struct ProblemRow: View {
     let text: String
@@ -10,6 +42,32 @@ struct ProblemRow: View {
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(GarageTheme.crimson)
             .onChange(of: text, initial: true) { AccessibilityNotification.Announcement(text).post() }
+    }
+}
+
+/// Level 3 technical diagnostic disclosure with a copy action and zero personal vehicle data.
+struct DiagnosticCodeRow: View {
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        AdaptiveRow {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Technical diagnostic code")
+                    .font(.caption)
+                    .foregroundStyle(GarageTheme.muted)
+                Text(code)
+                    .font(.footnote.monospaced())
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            Button(copied ? "Copied" : "Copy Code") {
+                copyToPasteboard(code)
+                copied = true
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+        }
     }
 }
 
@@ -57,7 +115,10 @@ private struct EditorToolbar: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     let title: LocalizedStringKey
     let isBusy: Bool
+    let hasUnsavedChanges: Bool
     let save: () -> Void
+
+    @State private var isConfirmingDiscard = false
 
     func body(content: Content) -> some View {
         content
@@ -65,15 +126,49 @@ private struct EditorToolbar: ViewModifier {
             .inlineNavigationTitle()
             .formStyle(.grouped)
             .scrollDismissesKeyboard(.interactively)
+            .interactiveDismissDisabled(hasUnsavedChanges || isBusy)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).disabled(isBusy) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if hasUnsavedChanges {
+                            isConfirmingDiscard = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .disabled(isBusy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .disabled(isBusy)
+                        .keyboardShortcut("s", modifiers: .command)
+                }
+            }
+            .confirmationDialog(
+                "Discard unsaved changes?",
+                isPresented: $isConfirmingDiscard,
+                titleVisibility: .visible
+            ) {
+                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
+            } message: {
+                Text("Your changes have not been saved.")
             }
     }
 }
 
 extension View {
-    func editorToolbar(_ title: LocalizedStringKey, isBusy: Bool, save: @escaping () -> Void) -> some View {
-        modifier(EditorToolbar(title: title, isBusy: isBusy, save: save))
+    func editorToolbar(
+        _ title: LocalizedStringKey,
+        isBusy: Bool,
+        hasUnsavedChanges: Bool = false,
+        save: @escaping () -> Void
+    ) -> some View {
+        modifier(EditorToolbar(
+            title: title,
+            isBusy: isBusy,
+            hasUnsavedChanges: hasUnsavedChanges,
+            save: save
+        ))
     }
 }

@@ -14,33 +14,55 @@ struct RuleEditorSheet: View {
     @State private var distance: NumberField<Double>
     @State private var hasLastDate: Bool
     @State private var lastDate: Date
+    private let initialLastDate: Date
+    private let initialHasLastDate: Bool
+    private let initialMonths: Int
     @State private var lastOdometer: NumberField<Double>
     @State private var problem: String?
     @State private var isConfirmingDelete = false
 
     init(vehicle: VehicleSnapshot, rule: MaintenanceRuleSnapshot?) {
         (self.vehicle, self.rule) = (vehicle, rule)
+        let startMonths = rule == nil ? 6 : rule?.intervalMonths ?? 0
+        let startHasDate = rule == nil || rule?.lastServiceDate != nil
+        let startDate = rule?.lastServiceDate ?? Date()
+        self.initialMonths = startMonths
+        self.initialHasLastDate = startHasDate
+        self.initialLastDate = startDate
         _title = State(initialValue: rule?.title ?? "")
-        _months = State(initialValue: rule == nil ? 6 : rule?.intervalMonths ?? 0)
+        _months = State(initialValue: startMonths)
         _distance = State(initialValue: NumberField(rule?.intervalDistance))
-        _hasLastDate = State(initialValue: rule == nil || rule?.lastServiceDate != nil)
-        _lastDate = State(initialValue: rule?.lastServiceDate ?? Date())
+        _hasLastDate = State(initialValue: startHasDate)
+        _lastDate = State(initialValue: startDate)
         _lastOdometer = State(initialValue: NumberField(rule?.lastServiceOdometer))
+    }
+
+    private var hasUnsavedChanges: Bool {
+        title != (rule?.title ?? "")
+            || months != initialMonths
+            || distance.isModified
+            || hasLastDate != initialHasLastDate
+            || (hasLastDate && lastDate != initialLastDate)
+            || lastOdometer.isModified
     }
 
     var body: some View {
         let unit = vehicle.preset.distanceUnit.symbol
         NavigationStack {
             Form {
+                VehicleContextHeader(vehicle: vehicle)
                 if let problem { ProblemRow(text: problem) }
-                Section("Reminder") {
+                Section {
                     TextField("Name, such as Oil & filter", text: $title, axis: .vertical)
                     Stepper(value: $months, in: 0...MaintenanceReminderEvaluator.maximumIntervalMonths) {
                         LabeledContent("Every", value: months == 0 ? String(localized: "No time limit") : String(localized: "\(months) months"))
                     }
                     NumberRow("Or every", text: $distance.text, unit: unit)
+                } header: {
+                    Text("Reminder")
+                        .foregroundStyle(GarageTheme.muted)
                 }
-                Section("Last Done") {
+                Section {
                     Toggle("Date known", isOn: $hasLastDate)
                     if hasLastDate { DatePicker("Date", selection: $lastDate, displayedComponents: .date) }
                     NumberRow("Odometer", text: $lastOdometer.text, unit: unit)
@@ -49,10 +71,18 @@ struct RuleEditorSheet: View {
                         if let current = model.latestOdometer(vehicle.recordID) { lastOdometer.text = Display.exactField(current) }
                     }
                     .frame(minHeight: 44)
+                } header: {
+                    Text("Last Done")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 if rule != nil { DeleteRow(title: "Delete Reminder", isConfirming: $isConfirmingDelete, action: delete) }
             }
-            .editorToolbar(rule == nil ? "New Reminder" : "Edit Reminder", isBusy: model.isBusy, save: save)
+            .editorToolbar(
+                rule == nil ? "New Reminder" : "Edit Reminder",
+                isBusy: model.isBusy,
+                hasUnsavedChanges: hasUnsavedChanges,
+                save: save
+            )
         }
     }
 
@@ -90,6 +120,7 @@ struct VehicleEditorSheet: View {
     @State private var make: String
     @State private var modelName: String
     @State private var preset: UnitPreset
+    private let initialPreset: UnitPreset
     @State private var specs: GloveboxSpecs
     @State private var problem: String?
     @State private var isVINShown: Bool
@@ -97,14 +128,25 @@ struct VehicleEditorSheet: View {
 
     init(vehicle: VehicleSnapshot?) {
         self.vehicle = vehicle
+        let startPreset = vehicle?.preset ?? (Locale.current.measurementSystem == .metric ? .metricLPer100km
+            : Locale.current.measurementSystem == .uk ? .ukImperialMPG : .usMPG)
+        self.initialPreset = startPreset
         _name = State(initialValue: vehicle?.name ?? "")
         _year = State(initialValue: vehicle?.year.map { String($0) } ?? "")
         _make = State(initialValue: vehicle?.make ?? "")
         _modelName = State(initialValue: vehicle?.model ?? "")
-        _preset = State(initialValue: vehicle?.preset ?? (Locale.current.measurementSystem == .metric ? .metricLPer100km
-            : Locale.current.measurementSystem == .uk ? .ukImperialMPG : .usMPG))
+        _preset = State(initialValue: startPreset)
         _specs = State(initialValue: vehicle?.specs ?? GloveboxSpecs())
         _isVINShown = State(initialValue: vehicle?.specs.vin == nil)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        name != (vehicle?.name ?? "")
+            || year != (vehicle?.year.map { String($0) } ?? "")
+            || make != (vehicle?.make ?? "")
+            || modelName != (vehicle?.model ?? "")
+            || preset != initialPreset
+            || specs != (vehicle?.specs ?? GloveboxSpecs())
     }
 
     var body: some View {
@@ -112,11 +154,14 @@ struct VehicleEditorSheet: View {
         NavigationStack {
             Form {
                 if let problem { ProblemRow(text: problem) }
-                Section("Vehicle") {
+                Section {
                     TextField("Name, such as Family car", text: $name)
                     TextField("Year", text: $year).wholeNumberKeyboard()
                     TextField("Make", text: $make)
                     TextField("Model", text: $modelName)
+                } header: {
+                    Text("Vehicle")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 Section {
                     Picker("Units", selection: $preset) {
@@ -129,8 +174,9 @@ struct VehicleEditorSheet: View {
                         hasReadings ? "This vehicle has readings, so change its units in Settings."
                             : "Choose an Electric option for a battery-electric car. Plug-in hybrids are not supported yet."
                     )
+                    .foregroundStyle(GarageTheme.muted)
                 }
-                Section("Glovebox Quick-Specs") {
+                Section {
                     specField("Oil viscosity", \.oilViscosity)
                     specField("Oil filter code", \.oilFilterCode)
                     specField("Front tire PSI", \.tirePSIFront)
@@ -139,6 +185,9 @@ struct VehicleEditorSheet: View {
                     specField("Coolant", \.coolantNotes)
                     specField("Bulbs", \.bulbNotes)
                     specField("Other notes", \.customNotes)
+                } header: {
+                    Text("Glovebox Quick-Specs")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 Section {
                     specField("License plate", \.licensePlate)
@@ -149,15 +198,25 @@ struct VehicleEditorSheet: View {
                     }
                 } footer: {
                     Text("The Resale Service Binder leaves both out unless you turn them on. Receipt photos can still show them.")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 if vehicle != nil {
                     DeleteRow(
-                        title: "Delete Vehicle", isConfirming: $isConfirmingDelete,
-                        warning: "This also deletes its fill-ups, services, receipts, and reminders.", action: delete
+                        title: "Delete Vehicle",
+                        isConfirming: $isConfirmingDelete,
+                        warning: model.iCloudSyncEnabled
+                            ? "Private Sync is on, so this deletes this vehicle and its fill-ups, services, reminders, and local receipts on this device and across all your synced devices. You cannot undo this."
+                            : "This also deletes its fill-ups, services, receipts, and reminders. You cannot undo this.",
+                        action: delete
                     )
                 }
             }
-            .editorToolbar(vehicle == nil ? "New Vehicle" : "Edit Vehicle", isBusy: model.isBusy, save: save)
+            .editorToolbar(
+                vehicle == nil ? "New Vehicle" : "Edit Vehicle",
+                isBusy: model.isBusy,
+                hasUnsavedChanges: hasUnsavedChanges,
+                save: save
+            )
         }
     }
 
@@ -207,24 +266,37 @@ struct OdometerSheet: View {
     @State private var problem: String?
     @State private var warning: String?
 
+    private var hasUnsavedChanges: Bool {
+        reading.isModified || date != nil
+    }
+
     var body: some View {
         let unit = vehicle.preset.distanceUnit
         NavigationStack {
             Form {
+                VehicleContextHeader(vehicle: vehicle)
                 if let problem { ProblemRow(text: problem) }
                 Section {
                     VStack(alignment: .leading, spacing: 2) {
                         NumberRow("Odometer", text: $reading.text, unit: unit.symbol).focused($isFocused)
                         if let last = model.latestOdometer(vehicle.recordID) {
-                            Text("Last: \(Display.distance(last, unit))").font(.footnote).foregroundStyle(GarageTheme.muted)
+                            Text("Last: \(Display.distance(last, unit))")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(GarageTheme.muted)
                         }
                     }
                     DatePicker("Date", selection: Binding(get: { date ?? model.now }, set: { date = $0 }), in: ...model.now)
                 } footer: {
                     Text("This updates your distance reminders. It does not add a fill-up or a service.")
+                        .foregroundStyle(GarageTheme.muted)
                 }
             }
-            .editorToolbar("Update Odometer", isBusy: model.isBusy, save: check)
+            .editorToolbar(
+                "Update Odometer",
+                isBusy: model.isBusy,
+                hasUnsavedChanges: hasUnsavedChanges,
+                save: check
+            )
             .task { isFocused = true }
             .alert(
                 "Check the Odometer", isPresented: Binding(get: { warning != nil }, set: { if !$0 { warning = nil } }),

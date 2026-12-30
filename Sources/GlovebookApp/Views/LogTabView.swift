@@ -60,6 +60,7 @@ struct LogTabView: View {
                 }
             }
             .navigationTitle("Log")
+            .quickLogToolbar()
         }
         .confirmationDialog(
             pendingDelete?.deleteTitle ?? "Delete", isPresented: Binding(
@@ -88,15 +89,16 @@ struct LogTabView: View {
             Section {} header: {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(vehicle.name)
+                        .foregroundStyle(GarageTheme.muted)
                     AdaptiveRow {
                         Button { model.activeSheet = .fuel(vehicle, nil) } label: {
                             Label(vehicle.isBEV ? "Log Charge" : "Log Fill-Up", systemImage: vehicle.isBEV ? "bolt.fill" : "fuelpump.fill")
                         }
-                        .buttonStyle(FilledButtonStyle())
+                        .buttonStyle(FilledButtonStyle(fill: GarageTheme.jadeButton))
                         Button { model.activeSheet = .service(vehicle, nil) } label: {
                             Label("Log Service", systemImage: "wrench.and.screwdriver.fill")
                         }
-                        .buttonStyle(FilledButtonStyle(fill: GarageTheme.brassButton))
+                        .buttonStyle(FilledButtonStyle(fill: GarageTheme.ironButton))
                     }
                 }
                 .textCase(nil)
@@ -107,8 +109,11 @@ struct LogTabView: View {
                     .foregroundStyle(GarageTheme.muted)
             }
             ForEach(months, id: \.start) { month in
-                Section(month.start.formatted(.dateTime.month(.wide).year())) {
+                Section {
                     ForEach(month.items) { item in row(item, vehicle) }
+                } header: {
+                    Text(month.start.formatted(.dateTime.month(.wide).year()))
+                        .foregroundStyle(GarageTheme.muted)
                 }
             }
         }
@@ -150,11 +155,11 @@ private struct LogRowLayout<Pills: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             AdaptiveRow {
-                Label(title, systemImage: icon).font(.subheadline.weight(.semibold))
+                Label(title, systemImage: icon).font(.subheadline.weight(.semibold).monospacedDigit())
                 Spacer(minLength: 0)
                 if let cost { Text(cost).font(.subheadline.monospacedDigit()) }
             }
-            Text(detail).font(.footnote).foregroundStyle(GarageTheme.muted)
+            Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(GarageTheme.muted)
             AdaptiveRow(spacing: 6) {
                 pills
                 if hasReceipt { Label("Receipt", systemImage: "paperclip").font(.caption).foregroundStyle(GarageTheme.muted) }
@@ -180,12 +185,17 @@ private struct FuelRow: View {
         ) {
             if let text = badge?.text {
                 SolidPill(
-                    text: [text, badge?.kind.map(Display.accuracy)].compactMap(\.self).joined(separator: " "),
-                    fill: GarageTheme.pineButton
+                    text: [text, badge?.kind.map(Display.shortAccuracy)].compactMap(\.self).joined(separator: " "),
+                    fill: GarageTheme.jadeButton
                 )
             }
             if !preset.isBEV && !entry.isFull { SolidPill(text: String(localized: "Partial"), fill: GarageTheme.brassButton) }
-            if entry.missedPrevious { SolidPill(text: String(localized: "Missed fill"), fill: GarageTheme.rustButton) }
+            if entry.missedPrevious {
+                SolidPill(
+                    text: preset.isBEV ? String(localized: "Missed charge") : String(localized: "Missed fill"),
+                    fill: GarageTheme.rustButton
+                )
+            }
             if let note = badge?.note { Text(note).font(.caption).foregroundStyle(GarageTheme.muted) }
         }
     }

@@ -1,0 +1,852 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T21:45:00Z",
+  "title": "Design System: Glovebook",
+  "extensions": {
+    "colorMeta": {
+      "onyina-jade-light": {
+        "role": "primary",
+        "displayName": "Deep Onyina Jade (Light)",
+        "canonical": "#0D5E43",
+        "tonalRamp": [
+          "#042419",
+          "#063A28",
+          "#0A4E37",
+          "#0D5E43",
+          "#1E7F5E",
+          "#48A884",
+          "#8CD4B7",
+          "#DDF4EA"
+        ]
+      },
+      "onyina-jade-light-high": {
+        "role": "primary",
+        "displayName": "Deep Onyina Jade (Light High Contrast)",
+        "canonical": "#064A33",
+        "tonalRamp": [
+          "#021C13",
+          "#043222",
+          "#064A33",
+          "#0B6144",
+          "#1B7E5D",
+          "#47A583",
+          "#8AD1B5",
+          "#DCF3E9"
+        ]
+      },
+      "onyina-jade-dark": {
+        "role": "primary",
+        "displayName": "Bright Onyina Jade (Dark)",
+        "canonical": "#53CFA0",
+        "tonalRamp": [
+          "#052A1D",
+          "#0B4733",
+          "#146B4E",
+          "#24936E",
+          "#3BB288",
+          "#53CFA0",
+          "#8BE2BF",
+          "#D8F7EA"
+        ]
+      },
+      "onyina-jade-dark-high": {
+        "role": "primary",
+        "displayName": "Luminous Onyina Jade (Dark High Contrast)",
+        "canonical": "#70F0BE",
+        "tonalRamp": [
+          "#052D1F",
+          "#0C4D37",
+          "#167354",
+          "#289C75",
+          "#48C69B",
+          "#70F0BE",
+          "#A3F7D5",
+          "#E2FCF1"
+        ]
+      },
+      "fired-terracotta-light": {
+        "role": "secondary",
+        "displayName": "Fired Terracotta (Light)",
+        "canonical": "#8C3B08",
+        "tonalRamp": [
+          "#2A1002",
+          "#4B1D04",
+          "#6E2D05",
+          "#8C3B08",
+          "#B2551A",
+          "#D67B3E",
+          "#ECB084",
+          "#FAE6D6"
+        ]
+      },
+      "fired-terracotta-light-high": {
+        "role": "secondary",
+        "displayName": "Fired Terracotta (Light High Contrast)",
+        "canonical": "#6B2800",
+        "tonalRamp": [
+          "#220B00",
+          "#3F1600",
+          "#552000",
+          "#6B2800",
+          "#94400E",
+          "#C06730",
+          "#E4A378",
+          "#F8E2D2"
+        ]
+      },
+      "fired-terracotta-dark": {
+        "role": "secondary",
+        "displayName": "Kiln Terracotta (Dark)",
+        "canonical": "#F09A4F",
+        "tonalRamp": [
+          "#2C1203",
+          "#542307",
+          "#80370D",
+          "#AE521E",
+          "#D27536",
+          "#F09A4F",
+          "#F7C18E",
+          "#FCEAD8"
+        ]
+      },
+      "fired-terracotta-dark-high": {
+        "role": "secondary",
+        "displayName": "Kiln Terracotta Glow (Dark High Contrast)",
+        "canonical": "#FFB878",
+        "tonalRamp": [
+          "#301404",
+          "#5C2708",
+          "#8B3D0F",
+          "#BC5B22",
+          "#E18445",
+          "#FFB878",
+          "#FFD3AA",
+          "#FFF0E2"
+        ]
+      },
+      "kiln-gold-light": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold (Light)",
+        "canonical": "#754300",
+        "tonalRamp": [
+          "#261400",
+          "#422400",
+          "#5C3400",
+          "#754300",
+          "#9D6114",
+          "#C68938",
+          "#E5BC7E",
+          "#F9ECD4"
+        ]
+      },
+      "kiln-gold-light-high": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold (Light High Contrast)",
+        "canonical": "#593100",
+        "tonalRamp": [
+          "#1F1000",
+          "#381D00",
+          "#492700",
+          "#593100",
+          "#844F0D",
+          "#B2772D",
+          "#DCAD6F",
+          "#F7E7CE"
+        ]
+      },
+      "kiln-gold-dark": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Caution (Dark)",
+        "canonical": "#F0BC54",
+        "tonalRamp": [
+          "#291700",
+          "#4E2D02",
+          "#784708",
+          "#A56918",
+          "#CC9233",
+          "#F0BC54",
+          "#F7D794",
+          "#FCF1D8"
+        ]
+      },
+      "kiln-gold-dark-high": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Bright (Dark High Contrast)",
+        "canonical": "#FFD275",
+        "tonalRamp": [
+          "#2C1900",
+          "#543103",
+          "#814D0A",
+          "#B0721D",
+          "#D99F42",
+          "#FFD275",
+          "#FFE3A8",
+          "#FFF5DF"
+        ]
+      },
+      "ember-crimson-light": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson (Light)",
+        "canonical": "#9C1E19",
+        "tonalRamp": [
+          "#300705",
+          "#560E0B",
+          "#7A1410",
+          "#9C1E19",
+          "#C23B35",
+          "#DF6B65",
+          "#F0A7A3",
+          "#FCE2E0"
+        ]
+      },
+      "ember-crimson-light-high": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson (Light High Contrast)",
+        "canonical": "#7A100C",
+        "tonalRamp": [
+          "#260403",
+          "#450907",
+          "#600C09",
+          "#7A100C",
+          "#A42924",
+          "#CC5853",
+          "#E89B98",
+          "#FADEDC"
+        ]
+      },
+      "ember-crimson-dark": {
+        "role": "tertiary",
+        "displayName": "Ember Coral (Dark)",
+        "canonical": "#FF857D",
+        "tonalRamp": [
+          "#330806",
+          "#61110D",
+          "#921B16",
+          "#C23630",
+          "#E55C55",
+          "#FF857D",
+          "#FFB5B0",
+          "#FFE6E4"
+        ]
+      },
+      "ember-crimson-dark-high": {
+        "role": "tertiary",
+        "displayName": "Ember Coral Bright (Dark High Contrast)",
+        "canonical": "#FFB8B3",
+        "tonalRamp": [
+          "#360907",
+          "#66130F",
+          "#991E19",
+          "#CA3D37",
+          "#EC6B65",
+          "#FFB8B3",
+          "#FFD3D0",
+          "#FFEFEE"
+        ]
+      },
+      "kiln-iron-light": {
+        "role": "secondary",
+        "displayName": "Kiln Iron (Light)",
+        "canonical": "#2C3E4C",
+        "tonalRamp": [
+          "#111920",
+          "#1C2933",
+          "#243440",
+          "#2C3E4C",
+          "#465E70",
+          "#6B869B",
+          "#A2B8C9",
+          "#E2EAF0"
+        ]
+      },
+      "kiln-iron-light-high": {
+        "role": "secondary",
+        "displayName": "Kiln Iron (Light High Contrast)",
+        "canonical": "#192630",
+        "tonalRamp": [
+          "#0B1116",
+          "#121B23",
+          "#192630",
+          "#283B49",
+          "#435B6D",
+          "#698498",
+          "#A0B7C8",
+          "#E1E9EF"
+        ]
+      },
+      "kiln-iron-dark": {
+        "role": "secondary",
+        "displayName": "Kiln Iron Mist (Dark)",
+        "canonical": "#8BB8D9",
+        "tonalRamp": [
+          "#121B22",
+          "#20303C",
+          "#334B5E",
+          "#4C6D86",
+          "#6A92B0",
+          "#8BB8D9",
+          "#B8D5EA",
+          "#E7F1F8"
+        ]
+      },
+      "kiln-iron-dark-high": {
+        "role": "secondary",
+        "displayName": "Kiln Iron Ice (Dark High Contrast)",
+        "canonical": "#B3D7F2",
+        "tonalRamp": [
+          "#131D24",
+          "#233441",
+          "#385266",
+          "#537792",
+          "#7AA2C0",
+          "#B3D7F2",
+          "#D0E7F7",
+          "#EFF7FD"
+        ]
+      },
+      "chart-energy-light": {
+        "role": "primary",
+        "displayName": "Chart Energy Jade (Light)",
+        "canonical": "#06483E",
+        "tonalRamp": [
+          "#021C18",
+          "#04312A",
+          "#06483E",
+          "#0E685A",
+          "#248D7C",
+          "#52B5A4",
+          "#96D8CC",
+          "#E0F5F1"
+        ]
+      },
+      "chart-energy-light-high": {
+        "role": "primary",
+        "displayName": "Chart Energy Jade (Light High Contrast)",
+        "canonical": "#03332B",
+        "tonalRamp": [
+          "#011512",
+          "#02231E",
+          "#03332B",
+          "#0A5246",
+          "#1E7869",
+          "#4CA393",
+          "#90CFC3",
+          "#DEF2EE"
+        ]
+      },
+      "chart-energy-dark": {
+        "role": "primary",
+        "displayName": "Chart Energy Celadon (Dark)",
+        "canonical": "#74ECC8",
+        "tonalRamp": [
+          "#042920",
+          "#0A4738",
+          "#136D56",
+          "#249679",
+          "#46C1A0",
+          "#74ECC8",
+          "#A9F5DE",
+          "#E3FCF4"
+        ]
+      },
+      "chart-energy-dark-high": {
+        "role": "primary",
+        "displayName": "Chart Energy Celadon (Dark High Contrast)",
+        "canonical": "#96FAE0",
+        "tonalRamp": [
+          "#052C22",
+          "#0C4E3D",
+          "#17775E",
+          "#2CA384",
+          "#58CFAF",
+          "#96FAE0",
+          "#C2FCED",
+          "#ECFEF9"
+        ]
+      },
+      "chart-service-light": {
+        "role": "secondary",
+        "displayName": "Chart Service Terracotta (Light)",
+        "canonical": "#D66518",
+        "tonalRamp": [
+          "#301403",
+          "#582506",
+          "#873B0B",
+          "#B24F11",
+          "#D66518",
+          "#E88E4F",
+          "#F4BF97",
+          "#FCECE0"
+        ]
+      },
+      "chart-service-light-high": {
+        "role": "secondary",
+        "displayName": "Chart Service Terracotta (Light High Contrast)",
+        "canonical": "#B24B06",
+        "tonalRamp": [
+          "#2B1101",
+          "#502003",
+          "#7E3404",
+          "#B24B06",
+          "#D26B24",
+          "#E6955C",
+          "#F3C39F",
+          "#FCECE1"
+        ]
+      },
+      "chart-service-dark": {
+        "role": "secondary",
+        "displayName": "Chart Service Terracotta (Dark)",
+        "canonical": "#CA6A28",
+        "tonalRamp": [
+          "#2C1304",
+          "#522509",
+          "#7E3A11",
+          "#A44F1B",
+          "#CA6A28",
+          "#E2935B",
+          "#F1C29E",
+          "#FCECE0"
+        ]
+      },
+      "chart-service-dark-high": {
+        "role": "secondary",
+        "displayName": "Chart Service Terracotta (Dark High Contrast)",
+        "canonical": "#DF7A32",
+        "tonalRamp": [
+          "#2F1405",
+          "#59270A",
+          "#873F13",
+          "#B45820",
+          "#DF7A32",
+          "#EC9F68",
+          "#F5C9A8",
+          "#FDF0E5"
+        ]
+      },
+      "buff-ground": {
+        "role": "neutral",
+        "displayName": "Sun-Baked Buff Ground",
+        "canonical": "#F3EAE0",
+        "tonalRamp": [
+          "#261E18",
+          "#483B30",
+          "#6E5B4B",
+          "#96806D",
+          "#BCA693",
+          "#DDD0C0",
+          "#E8DDD0",
+          "#F3EAE0"
+        ]
+      },
+      "buff-slip-slab": {
+        "role": "neutral",
+        "displayName": "Hand-Trimmed Slip Slab",
+        "canonical": "#E8DDD0",
+        "tonalRamp": [
+          "#241C17",
+          "#45382E",
+          "#6A5748",
+          "#917B68",
+          "#B7A18E",
+          "#D6C7B6",
+          "#E8DDD0",
+          "#F6EFE7"
+        ]
+      },
+      "buff-kiln-well": {
+        "role": "neutral",
+        "displayName": "Debossed Kiln-Seal Well",
+        "canonical": "#DDD0C0",
+        "tonalRamp": [
+          "#221A15",
+          "#42352B",
+          "#655344",
+          "#8B7562",
+          "#B09A86",
+          "#DDD0C0",
+          "#EAE0D4",
+          "#F7F1EA"
+        ]
+      },
+      "buff-clay-border": {
+        "role": "neutral",
+        "displayName": "Trimmed Clay Hairline",
+        "canonical": "#CBBBA8",
+        "tonalRamp": [
+          "#211914",
+          "#403329",
+          "#625041",
+          "#87715E",
+          "#A99480",
+          "#CBBBA8",
+          "#E2D7CA",
+          "#F5F0EA"
+        ]
+      },
+      "charred-earth-ink": {
+        "role": "neutral",
+        "displayName": "Charred-Earth Ink",
+        "canonical": "#1B1512",
+        "tonalRamp": [
+          "#1B1512",
+          "#332924",
+          "#50423B",
+          "#705F56",
+          "#948278",
+          "#B8A89F",
+          "#DAD0C9",
+          "#F3EEEA"
+        ]
+      },
+      "roasted-umber-muted": {
+        "role": "neutral",
+        "displayName": "Roasted Umber Muted",
+        "canonical": "#544840",
+        "tonalRamp": [
+          "#1D1815",
+          "#382F2A",
+          "#544840",
+          "#73645A",
+          "#95857A",
+          "#B8ABA2",
+          "#DAD1CB",
+          "#F3EFEA"
+        ]
+      },
+      "roasted-umber-high": {
+        "role": "neutral",
+        "displayName": "High-Contrast Umber",
+        "canonical": "#3A302A",
+        "tonalRamp": [
+          "#161210",
+          "#28211D",
+          "#3A302A",
+          "#584A42",
+          "#7A695F",
+          "#A29288",
+          "#CBC0B9",
+          "#EFEAE7"
+        ]
+      },
+      "sunlit-kaolin": {
+        "role": "neutral",
+        "displayName": "Sunlit Kaolin",
+        "canonical": "#FFF9F2",
+        "tonalRamp": [
+          "#2A221B",
+          "#4F4236",
+          "#786655",
+          "#A28E7B",
+          "#C8B7A6",
+          "#E5D9CC",
+          "#F4ECE2",
+          "#FFF9F2"
+        ]
+      },
+      "pure-white": {
+        "role": "neutral",
+        "displayName": "Pure White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#222222",
+          "#444444",
+          "#666666",
+          "#888888",
+          "#AAAAAA",
+          "#CCCCCC",
+          "#EEEEEE",
+          "#FFFFFF"
+        ]
+      },
+      "blackware-ground": {
+        "role": "neutral",
+        "displayName": "Smoke-Fired Blackware Ground",
+        "canonical": "#171412",
+        "tonalRamp": [
+          "#110E0D",
+          "#171412",
+          "#221D19",
+          "#38302A",
+          "#594D44",
+          "#84756A",
+          "#B8ABA0",
+          "#EDE7E1"
+        ]
+      },
+      "blackware-slab": {
+        "role": "neutral",
+        "displayName": "Charcoal Blackware Slab",
+        "canonical": "#221D19",
+        "tonalRamp": [
+          "#110E0D",
+          "#191513",
+          "#221D19",
+          "#3B322C",
+          "#5D5047",
+          "#88796E",
+          "#BCB0A6",
+          "#EFE9E3"
+        ]
+      },
+      "blackware-kiln-well": {
+        "role": "neutral",
+        "displayName": "Blackware Kiln Well",
+        "canonical": "#110E0D",
+        "tonalRamp": [
+          "#0A0807",
+          "#110E0D",
+          "#1D1816",
+          "#342C27",
+          "#554942",
+          "#807268",
+          "#B5A89E",
+          "#ECE6E0"
+        ]
+      },
+      "blackware-clay-border": {
+        "role": "neutral",
+        "displayName": "Blackware Clay Hairline",
+        "canonical": "#2E2722",
+        "tonalRamp": [
+          "#120F0D",
+          "#1E1916",
+          "#2E2722",
+          "#4A3F38",
+          "#6D5E54",
+          "#96867B",
+          "#C4B8AF",
+          "#F0EAE5"
+        ]
+      },
+      "warm-kaolin-chalk": {
+        "role": "neutral",
+        "displayName": "Warm Kaolin Chalk",
+        "canonical": "#F4EFE8",
+        "tonalRamp": [
+          "#24201C",
+          "#443D36",
+          "#685E54",
+          "#8E8276",
+          "#B4A89B",
+          "#D3C9BE",
+          "#E6DFD6",
+          "#F4EFE8"
+        ]
+      },
+      "burnished-ash-muted": {
+        "role": "neutral",
+        "displayName": "Burnished Ash Muted",
+        "canonical": "#B5AAA0",
+        "tonalRamp": [
+          "#211E1B",
+          "#3E3833",
+          "#5E564F",
+          "#81776E",
+          "#9C9187",
+          "#B5AAA0",
+          "#D4CCC5",
+          "#F1EDE9"
+        ]
+      },
+      "burnished-ash-high": {
+        "role": "neutral",
+        "displayName": "High-Contrast Burnished Ash",
+        "canonical": "#D8CFC7",
+        "tonalRamp": [
+          "#231F1C",
+          "#423B36",
+          "#645A53",
+          "#897D74",
+          "#AEA298",
+          "#C6BCB3",
+          "#D8CFC7",
+          "#F4F0EC"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Web Display (h1)",
+        "purpose": "Top-level Project Pages hero commitment headline."
+      },
+      "headline": {
+        "displayName": "Web Section Headline (h2)",
+        "purpose": "Major section divisions across Glovebook Project Pages."
+      },
+      "title": {
+        "displayName": "Card & Sheet Header",
+        "purpose": "Native SwiftUI .headline card titles and active-vehicle sheet banners."
+      },
+      "body": {
+        "displayName": "Plain-Language Body",
+        "purpose": "Form labels, privacy disclosures, support answers, and helper copy."
+      },
+      "numeric": {
+        "displayName": "Tabular KPI & Odometer Figure",
+        "purpose": "Monospaced-digit summary metrics, odometer readings, quantities, and currency totals."
+      },
+      "label": {
+        "displayName": "Action & Status Pill Label",
+        "purpose": "FilledButtonStyle buttons, SolidPill status badges, and debossed web seals."
+      },
+      "code": {
+        "displayName": "Diagnostic & Manifest Monospace",
+        "purpose": "Copyable Level 3 diagnostic codes (GB-CSV-L4), file paths, and manifest tokens."
+      }
+    },
+    "shadows": [
+      {
+        "name": "web-clay-panel",
+        "value": "inset 0 1px 0 rgba(255, 250, 242, 0.78), 0 2px 5px rgba(27, 21, 18, 0.08), 0 8px 18px -6px rgba(42, 28, 18, 0.14)",
+        "purpose": "Plane +1 raised clay panel on Project Pages (.panel, .shot-card, .table-wrap)."
+      },
+      {
+        "name": "web-button-primary",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px -1px rgba(42, 28, 18, 0.14)",
+        "purpose": "Primary Onyina Jade web CTA top catchlight and grounded contact crease."
+      },
+      {
+        "name": "web-kiln-well",
+        "value": "inset 1px 1px 2px rgba(42, 28, 18, 0.20), 0 1px 0 rgba(255, 250, 242, 0.68)",
+        "purpose": "Plane -1 recessed kiln seal and advisory callout (.meta-strip span, .note-bar, .callout)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "toast-fade",
+        "value": "200ms ease-out",
+        "purpose": "Native bottom confirmation toast fade-in/out (disabled automatically under accessibilityReduceMotion)."
+      },
+      {
+        "name": "web-button-transition",
+        "value": "180ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Project Pages button background and border transition under prefers-reduced-motion: no-preference."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "web-mobile",
+        "value": "640px"
+      },
+      {
+        "name": "web-container",
+        "value": "900px"
+      },
+      {
+        "name": "ipad-readable-max",
+        "value": "960px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Filled Primary Jade Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary 1-tap quick-log and confirmation CTA using Onyina Jade dark mineral fill with pure white label ink.",
+      "html": "<button class=\"ds-btn-jade\" type=\"button\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M6 3h6a2 2 0 0 1 2 2v12H4V5a2 2 0 0 1 2-2zm8 4.5 2.2 2.2a1 1 0 0 1 .3.7V15a1.5 1.5 0 0 1-3 0v-3h-1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Log Fill-Up</span></button>",
+      "css": ".ds-btn-jade { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px 14px; border-radius: 12px; border: none; background: #0D5E43; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 15px; font-weight: 600; cursor: pointer; } .ds-btn-jade:hover { background: #064A33; } .ds-btn-jade:active { opacity: 0.8; } .ds-btn-jade:focus-visible { outline: 2.5px solid #0D5E43; outline-offset: 3px; } .ds-icon { width: 18px; height: 18px; flex-shrink: 0; }"
+    },
+    {
+      "name": "Secondary Kiln Iron Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Companion secondary action control for Log Service, Update Odometer, Import CSV, and Backup.",
+      "html": "<button class=\"ds-btn-iron\" type=\"button\"><svg class=\"ds-icon\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"M10 4a7 7 0 0 0-7 7h2a5 5 0 0 1 10 0h2a7 7 0 0 0-7-7zm0 7 3.2-3.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></svg><span>Update Odometer</span></button>",
+      "css": ".ds-btn-iron { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 14px; border-radius: 12px; border: none; background: #2C3E4C; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 15px; font-weight: 600; cursor: pointer; } .ds-btn-iron:hover { background: #192630; } .ds-btn-iron:active { opacity: 0.82; } .ds-btn-iron:focus-visible { outline: 2.5px solid #0D5E43; outline-offset: 3px; } .ds-icon { width: 18px; height: 18px; flex-shrink: 0; }"
+    },
+    {
+      "name": "Semantic Maintenance Status Pills",
+      "kind": "chip",
+      "refersTo": "status-pill-ok",
+      "description": "Four-state maintenance reminder badges pairing solid dark mineral fills with explicit status words and icons.",
+      "html": "<div class=\"ds-pill-row\"><span class=\"ds-pill ds-pill-ok\"><svg viewBox=\"0 0 14 14\" aria-hidden=\"true\"><path d=\"M2.5 7.5 5.5 10.5 11.5 3.8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>OK</span><span class=\"ds-pill ds-pill-soon\"><svg viewBox=\"0 0 14 14\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"/><path d=\"M7 4.2V7l2 1.4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/></svg>Soon</span><span class=\"ds-pill ds-pill-due\"><svg viewBox=\"0 0 14 14\" aria-hidden=\"true\"><path d=\"M7 2.2a3.3 3.3 0 0 1 3.3 3.3v2.3l1.1 1.4H2.6l1.1-1.4V5.5A3.3 3.3 0 0 1 7 2.2zm-1.2 8.8h2.4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Due</span><span class=\"ds-pill ds-pill-overdue\"><svg viewBox=\"0 0 14 14\" aria-hidden=\"true\"><path d=\"M7 2.1 12.4 11.5H1.6L7 2.1zm0 3.4v2.6m0 1.8h.01\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Overdue</span></div>",
+      "css": ".ds-pill-row { display: flex; flex-wrap: wrap; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 8px; color: #FFFFFF; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; } .ds-pill svg { width: 12px; height: 12px; } .ds-pill-ok { background: #0D5E43; } .ds-pill-soon { background: #754300; } .ds-pill-due { background: #8C3B08; } .ds-pill-overdue { background: #9C1E19; }"
+    },
+    {
+      "name": "Active-Vehicle Sheet Context Header",
+      "kind": "nav",
+      "refersTo": "status-pill-ok",
+      "description": "Prominent top banner in entry, odometer, reminder, and staged CSV sheets preventing multi-vehicle mis-logging.",
+      "html": "<div class=\"ds-veh-header\" tabindex=\"0\"><div class=\"ds-veh-lead\"><svg class=\"ds-veh-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 11 7 6.5h10L19 11m-15 0h16v6h-2v-2H6v2H4v-6zm3.2 2.5a1.2 1.2 0 1 0 0 .01zm9.6 0a1.2 1.2 0 1 0 0 .01z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><div><div class=\"ds-veh-name\">2021 Outback</div><div class=\"ds-veh-sub\">US (mi, gal, MPG)</div></div></div><span class=\"ds-veh-unit\">MPG</span></div>",
+      "css": ".ds-veh-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: #FFFFFF; border: 1px solid rgba(60, 60, 67, 0.18); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-veh-header:hover { border-color: #0D5E43; } .ds-veh-header:focus-visible { outline: 2.5px solid #0D5E43; outline-offset: 2px; } .ds-veh-lead { display: flex; align-items: center; gap: 10px; } .ds-veh-icon { width: 22px; height: 22px; color: #0D5E43; flex-shrink: 0; } .ds-veh-name { font-size: 16px; font-weight: 600; color: #1B1512; } .ds-veh-sub { font-size: 12px; color: #544840; } .ds-veh-unit { padding: 3px 8px; border-radius: 8px; background: #2C3E4C; color: #FFFFFF; font-size: 12px; font-weight: 600; }"
+    },
+    {
+      "name": "Tabular Numeric Form Row",
+      "kind": "input",
+      "refersTo": "button-primary",
+      "description": "Pump-ready trailing-aligned monospaced-digit field with explicit unit suffix and last-reading hint.",
+      "html": "<label class=\"ds-num-card\"><div class=\"ds-num-row\"><span class=\"ds-num-label\">Odometer</span><div class=\"ds-num-input-wrap\"><input class=\"ds-num-input\" type=\"text\" value=\"42810\" aria-label=\"Odometer, mi\"/><span class=\"ds-num-unit\">mi</span></div></div><div class=\"ds-num-hint\">Last: 42,498 mi</div></label>",
+      "css": ".ds-num-card { display: block; padding: 10px 14px; border-radius: 12px; background: #FFFFFF; border: 1px solid rgba(60, 60, 67, 0.18); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-num-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; } .ds-num-label { font-size: 16px; color: #1B1512; } .ds-num-input-wrap { display: flex; align-items: center; gap: 6px; } .ds-num-input { width: 110px; border: none; background: transparent; text-align: right; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: #1B1512; } .ds-num-input:hover { color: #064A33; } .ds-num-input:focus-visible { outline: 2px solid #0D5E43; outline-offset: 3px; border-radius: 4px; } .ds-num-input:active { color: #0D5E43; } .ds-num-unit { font-size: 15px; color: #544840; } .ds-num-hint { margin-top: 2px; font-size: 13px; color: #544840; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Tufte Broken-Chain Efficiency Card",
+      "kind": "card",
+      "refersTo": "status-pill-ok",
+      "description": "Quantitative trend card showing dashed weighted-average RuleMark and an explicit line break across an unlogged stop.",
+      "html": "<div class=\"ds-chart-card\"><div class=\"ds-chart-head\">Efficiency (MPG)</div><div class=\"ds-chart-sub\">Dashed line: weighted average 31.4 MPG</div><svg class=\"ds-chart-svg\" viewBox=\"0 0 320 110\" role=\"img\" aria-label=\"Efficiency chart with chain break\"><line x1=\"12\" y1=\"52\" x2=\"308\" y2=\"52\" stroke=\"#544840\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/><polyline points=\"24,62 84,42 140,48\" fill=\"none\" stroke=\"#06483E\" stroke-width=\"2.2\"/><polyline points=\"212,56 288,36\" fill=\"none\" stroke=\"#06483E\" stroke-width=\"2.2\"/><circle cx=\"24\" cy=\"62\" r=\"4\" fill=\"#06483E\"/><circle cx=\"84\" cy=\"42\" r=\"4\" fill=\"#06483E\"/><circle cx=\"140\" cy=\"48\" r=\"4\" fill=\"#06483E\"/><circle cx=\"212\" cy=\"56\" r=\"4\" fill=\"#06483E\"/><circle cx=\"288\" cy=\"36\" r=\"4\" fill=\"#06483E\"/></svg></div>",
+      "css": ".ds-chart-card { padding: 14px; border-radius: 16px; background: #FFFFFF; border: 1px solid rgba(60, 60, 67, 0.14); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-chart-head { font-size: 17px; font-weight: 600; color: #1B1512; } .ds-chart-sub { margin: 4px 0 8px; font-size: 12px; color: #544840; font-variant-numeric: tabular-nums; } .ds-chart-svg { width: 100%; height: auto; display: block; }"
+    },
+    {
+      "name": "Project Pages Dual-Firing Clay Panel & Seal",
+      "kind": "custom",
+      "refersTo": "web-clay-panel",
+      "description": "Plane +1 Warm Buff Slip panel paired with a Plane -1 debossed kiln metadata seal and Onyina Jade web CTA.",
+      "html": "<div class=\"ds-web-panel\"><h3 class=\"ds-web-title\">Private vehicle logbook</h3><p class=\"ds-web-copy\">iPhone and iPad first. Zero ads, no GPS tracking, and open RFC-4180 CSV portability.</p><div class=\"ds-web-row\"><a class=\"ds-web-btn\" href=\"#preview\">Inspect Source</a><span class=\"ds-web-seal\"><span class=\"ds-web-dot\"></span>Data Not Collected</span></div></div>",
+      "css": ".ds-web-panel { padding: 20px 22px; border-radius: 10px; background: #E8DDD0; color: #1B1512; border: 1px solid #CBBBA8; box-shadow: inset 0 1px 0 rgba(255, 250, 242, 0.78), 0 2px 5px rgba(27, 21, 18, 0.08), 0 8px 18px -6px rgba(42, 28, 18, 0.14); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; } .ds-web-title { margin: 0 0 6px; font-size: 18px; font-weight: 650; letter-spacing: -0.015em; } .ds-web-copy { margin: 0 0 14px; font-size: 15px; line-height: 1.55; color: #544840; } .ds-web-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; } .ds-web-btn { display: inline-flex; align-items: center; min-height: 44px; padding: 10px 18px; border-radius: 8px; background: #0D5E43; color: #FFF9F2; font-size: 15px; font-weight: 600; text-decoration: none; border: 1px solid #0D5E43; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px -1px rgba(42, 28, 18, 0.14); } .ds-web-btn:hover { background: #064A33; border-color: #064A33; } .ds-web-btn:active { opacity: 0.88; } .ds-web-btn:focus-visible { outline: 2.5px solid #0D5E43; outline-offset: 3px; } .ds-web-seal { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 6px; background: #DDD0C0; border: 1px solid #CBBBA8; font-size: 13.5px; font-weight: 500; font-variant-numeric: tabular-nums; box-shadow: inset 1px 1px 2px rgba(42, 28, 18, 0.20), 0 1px 0 rgba(255, 250, 242, 0.68); } .ds-web-dot { width: 6px; height: 6px; border-radius: 50%; background: #0D5E43; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Stitched Jade Logbook — Native Instrument & Dual-Firing Clay",
+    "overview": "Glovebook bridges Nil Nag's studio earthenware world (Take C — Dual-Firing Clay) with pure Apple Human Interface Guidelines utility. A physical glovebox maintenance book is a durable, grease-resistant record kept within arm's reach for years: bound in deep Onyina Jade cover cloth, stamped with a clear mechanical odometer dial, and ruled for fast penciled numbers at the fuel pump or charging stall.\n\nInside the native iOS 17+ and iPadOS 17+ app, Apple system grouped backgrounds (systemGroupedBackground, secondarySystemGroupedBackground, tertiarySystemGroupedBackground), native SF Pro Dynamic Type, and SF Symbols govern every container so the interface feels unmistakably at home on iPhone and iPad. Studio identity enters exclusively through GarageTheme—a strict four-way (light, lightHigh, dark, darkHigh) mineral pigment bridge across UIKit (accessibilityContrast == .high) and AppKit high-contrast appearances—plus the bound logbook app icon. On Glovebook's static Project Pages (site/styles.css) and SVG/PNG brand artwork (scripts/generate_art.py), the full Dual-Firing Clay surface palette (Warm Sun-Baked Buff Slip in daylight oxidation and Smoke-Fired Blackware in night reduction) frames screenshots, privacy tables, and press assets with zero JavaScript and zero external network calls.\n\nWe reject fake leather stitching inside app chrome, skeuomorphic dashboard gauges on operational forms, cartoon cars, wearable glove puns, GPS map pins, neon dark-mode telemetry glows, custom embedded app fonts that fight Dynamic Type, and continuous chart trend lines drawn dishonestly across unmeasured mileage gaps.",
+    "keyCharacteristics": [
+      "Native-first SwiftUI surface architecture (systemGroupedBackground and secondarySystemGroupedBackground) paired with a 4-way (light, lightHigh, dark, darkHigh) mineral token bridge (GarageTheme).",
+      "Deep Onyina Jade signature product accent differentiating Glovebook from Shrinkroll's Indigo Slip and Nil Nag's Fired Terracotta umbrella mark while sharing the same warm mineral temperature.",
+      "High-trust pump ergonomics: persistent top-trailing 44×44pt + quick-log toolbar across operational tabs, active-vehicle context headers on every entry sheet, and monospacedDigit() tabular figures on all readings and costs.",
+      "Honest Tufte quantitative charts that break LineMark series across missed fills, unlogged BEV charges, and odometer rollbacks, encode BEV accuracy by symbol shape (circle vs. diamond) rather than color alone, and pair VoiceOver AXChartDescriptorRepresentable audio graphs with a 1-tap Show as Table toggle.",
+      "Zero-JS, zero-CSS-url( Project Pages (site/styles.css) expressing Warm Sun-Baked Buff Slip (#F3EAE0) and Smoke-Fired Blackware (#171412) with automatic @media (prefers-contrast: more) WCAG AAA flattening."
+    ],
+    "rules": [
+      {
+        "name": "The Native Surface / Studio Pigment Bridge Rule",
+        "body": "Inside the SwiftUI app, background planes, list rows, grouped form cells, and sheet chrome must always use Apple semantic system colors (systemGroupedBackground, secondarySystemGroupedBackground, tertiarySystemGroupedBackground), while brand character and status semantics enter strictly through GarageTheme's 4-way mineral foregrounds and dark-mineral button/pill fills. Warm Buff Slip (#F3EAE0) and Smoke-Fired Blackware (#171412) canvas fills belong exclusively to Project Pages (site/styles.css) and brand art (scripts/generate_art.py).",
+        "section": "colors"
+      },
+      {
+        "name": "The Four-Way Contrast & Non-Color Redundancy Rule",
+        "body": "Every GarageTheme semantic token must resolve all four (light, lightHigh, dark, darkHigh) trait combinations (>= 4.5:1 text in standard modes and >= 7:1 WCAG AAA text across all High Contrast surfaces including #363638 elevated sheet cells; >= 3:1 WCAG 1.4.11 graphical contrast in standard modes and >= 4:1 in High Contrast for chart marks with >= 2.45:1 inter-series grayscale luminance ratio), and every status, date-ambiguity, spend-split, or accuracy distinction must pair color with an explicit word label and SF Symbol or mark geometry (OK + checkmark, Soon + clock, Due + bell.fill, Overdue + exclamationmark.triangle.fill; ambiguous CSV slash date + exclamationmark.triangle.fill + Day/month?; BEV Exact filled circle vs. Approx stroked diamond; 16pt tall Energy bar vs. 10pt slim Service bar with per-year text breakdown).",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Odometer & Currency Rule",
+        "body": "Every odometer reading, distance countdown, fuel or kWh quantity, unit price, currency total, chart axis label, staged CSV row count, and Project Pages comparison table applies .monospacedDigit() (SwiftUI) or font-variant-numeric: tabular-nums (CSS) so digits align cleanly down columns without jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Zero-Shadow Native Card Rule",
+        "body": "Native SwiftUI cards, pills, and buttons never apply custom drop shadows, inner bevel overlays, or clay grain textures; native hierarchy relies strictly on Apple grouped background tokens and crisp solid mineral fills, reserving 135-degree clay catchlights and debossed wells for static Project Pages and brand art.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do resolve every custom app color through GarageTheme's 4-way (light, lightHigh, dark, darkHigh) bridge on top of native Apple grouped background tokens.",
+      "Do display VehicleContextHeader at the top of vehicle-scoped entry, odometer, reminder, and CSV import sheets so multi-vehicle owners always see which car they are modifying.",
+      "Do partition efficiency and cost-per-distance LineMark series by chainSegmentID so unlogged fills, missed BEV charges, and odometer rollbacks render as visible gaps rather than interpolated slopes.",
+      "Do stage CSV imports into a non-mutating preview showing target vehicle, unit non-conversion notice, sample parsed dates, duplicate count, and 1-based error line numbers before writing to SwiftData.",
+      "Do keep site/styles.css completely free of CSS url(, @import, @font-face, and external asset fetches, and keep docs/art/repo-banner-{light,dark}.svg free of <style>, <script>, and <image> tags."
+    ],
+    "donts": [
+      "Don't depict a wearable hand glove, cartoon car, speedometer flame, or GPS map pin in any Glovebook icon, banner, or empty state; the mark is strictly a stitched-spine glovebox logbook and recessed odometer dial.",
+      "Don't hardcode fixed font sizes or custom font families inside the SwiftUI app; always use semantic Dynamic Type styles with .monospacedDigit() on numeric readings and costs.",
+      "Don't show $0.99 pricing, currency symbols, or platform/competitor trademarks inside App Store screenshot demo runs (DemoFixtures) or docs/APP-STORE.md metadata fields.",
+      "Don't encode status urgency or BEV exact-vs-approximate accuracy by color alone; always pair fill/tint tokens with explicit text labels and distinct SF Symbols or chart symbol shapes.",
+      "Don't request Camera, Location, Contacts, Tracking, or Microphone permissions in R1 (iOS-Info.plist carries zero NSCameraUsageDescription or NSLocation* keys; receipt import uses out-of-process PhotosPicker)."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "a65f117c94910073956504ac798b2db4f526cb9352e0aea25e9ec5dd6a54a7cf"
+  }
+}

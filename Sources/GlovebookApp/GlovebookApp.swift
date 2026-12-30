@@ -10,7 +10,7 @@ struct GlovebookApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .tint(GarageTheme.navy)
+                .tint(GarageTheme.jade)
                 .task { await model.bootstrap() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await model.refreshAfterActivation() } }
@@ -29,9 +29,12 @@ extension View {
                 set: { if !$0 { model.notice = nil } }
             ),
             presenting: model.notice
-        ) { _ in
+        ) { notice in
+            if let code = notice.diagnosticCode {
+                Button("Copy Diagnostic Code") { copyToPasteboard(code) }
+            }
             Button("OK", role: .cancel) {}
-        } message: { Text($0.message) }
+        } message: { Text($0.alertBody) }
     }
 }
 
@@ -39,6 +42,7 @@ extension View {
 
 private struct RootView: View {
     @Environment(AppViewModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var model = model
@@ -46,13 +50,13 @@ private struct RootView: View {
             .sheet(item: $model.activeSheet) { sheet in
                 SheetRouter(sheet: sheet)
                     .environment(model)
-                    .tint(GarageTheme.navy)
+                    .tint(GarageTheme.jade)
                     .sheetSizing()
                     .noticeAlert(model, inSheet: true)
             }
             .noticeAlert(model, inSheet: false)
             .overlay(alignment: .bottom) { toast }
-            .animation(.easeOut(duration: 0.2), value: model.toast)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.toast)
             .sensoryFeedback(trigger: model.toast) { _, new in new == nil ? nil : .success }
             .background { FileTransferHost() }
     }
@@ -61,14 +65,27 @@ private struct RootView: View {
         switch model.phase {
         case .loading:
             ProgressView("Opening your glovebook…")
-        case .failed(let message):
+        case .failed(let failure):
             ContentUnavailableView {
                 Label("Your Log Could Not Be Opened", systemImage: "exclamationmark.triangle")
             } description: {
-                Text(message)
+                VStack(spacing: 8) {
+                    Text(failure.message)
+                    Text("Diagnostic code: \(failure.diagnosticCode)")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(GarageTheme.muted)
+                    Text("If this continues, email nilnag@stevenhay.com with the diagnostic code above.")
+                        .font(.footnote)
+                        .foregroundStyle(GarageTheme.muted)
+                }
             } actions: {
                 Button("Try Again") { Task { await model.bootstrap() } }
                     .buttonStyle(FilledButtonStyle())
+                Button("Copy Diagnostic Code") {
+                    copyToPasteboard(failure.diagnosticCode)
+                    model.toast = String(localized: "Diagnostic code copied")
+                }
+                .frame(minHeight: 44)
             }
         case .ready:
             tabs
@@ -93,7 +110,7 @@ private struct RootView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .background(GarageTheme.pineButton, in: .rect(cornerRadius: 14))
+                .background(GarageTheme.jadeButton, in: .rect(cornerRadius: 14))
                 .padding(.horizontal, 20)
                 .padding(.bottom, 64)
                 .transition(.opacity)

@@ -477,11 +477,11 @@ final class FuelEngineTests: XCTestCase {
 final class BEVCalculatorTests: XCTestCase {
     private func charge(
         _ dayOffset: Double, _ odometer: Double, _ kWh: Double, cost: Decimal = 0,
-        start: Double? = nil, end: Double? = nil, rollback: Bool = false
+        start: Double? = nil, end: Double? = nil, missed: Bool = false, rollback: Bool = false
     ) -> BEVChargeSession {
         BEVChargeSession(
             date: day(dayOffset), odometer: odometer, kWhAdded: kWh, totalCost: cost,
-            startSoCPercent: start, endSoCPercent: end, rollbackApproved: rollback
+            startSoCPercent: start, endSoCPercent: end, missedPrevious: missed, rollbackApproved: rollback
         )
     }
 
@@ -502,7 +502,9 @@ final class BEVCalculatorTests: XCTestCase {
         XCTAssertEqual(summary.exactMatchedKWh, 50, accuracy: 1e-9)
         XCTAssertEqual(summary.totalKWh, 110)
         XCTAssertEqual(summary.totalChargingCost, 24)
-        XCTAssertEqual(summary.costPerDistance, dec("0.12"))
+        // Initial baseline ($14.00 at mile 1,000) covers unmeasured travel; only $10.00 / 200 mi = $0.05 counts.
+        XCTAssertEqual(summary.costPerDistance, dec("0.05"))
+        XCTAssertEqual(summary.exactCostPerDistance, dec("0.05"))
     }
 
     func testSoCToleranceBoundary() {
@@ -682,5 +684,340 @@ final class BEVCalculatorTests: XCTestCase {
         for json in [outOfRange, "{}", "{\"id\":\"nope\"}", "[", ""] {
             XCTAssertThrowsError(try JSONDecoder().decode(BEVChargeSession.self, from: Data(json.utf8)), json)
         }
+    }
+
+    func testMissedPreviousClearsPriorAnchorsAndStartsFreshSpan() throws {
+        let summary = BEVCalculator.calculate(sessions: [
+            charge(0, 1_000, 40, cost: dec("12.00"), end: 80),
+            charge(1, 1_200, 50, cost: dec("15.00"), end: 80),
+            // 1,300 miles driven with unlogged fast charges; clears 80% anchor and seeds 60% anchor at 2,500.
+            charge(5, 2_500, 45, cost: dec("20.00"), end: 60, missed: true),
+            // Must NOT match the pre-break 80% anchor from mile 1,200.
+            charge(6, 2_600, 25, cost: dec("10.00"), end: 80),
+            // Matches the post-break 60% anchor at mile 2,500 (within ±2%).
+            charge(7, 2_800, 55, cost: dec("12.00"), end: 61),
+        ])
+        XCTAssertEqual(
+            notes(summary),
+            [.initialBaseline, .matchedSoCSpan, .missedBreak, .openRollingOnly, .matchedSoCSpan]
+        )
+        XCTAssertNil(summary.results[2].efficiency)
+        XCTAssertNil(summary.results[2].deltaDistance)
+        XCTAssertEqual(summary.results[3].efficiencyKind, .approximateRolling)
+        XCTAssertEqual(summary.results[3].deltaDistance, 100)
+        XCTAssertEqual(try XCTUnwrap(summary.results[3].efficiency), 4, accuracy: 1e-9)
+        XCTAssertEqual(summary.results[4].efficiencyKind, .exactMatchedSoC)
+        XCTAssertEqual(summary.results[4].deltaDistance, 300)
+        XCTAssertEqual(try XCTUnwrap(summary.results[4].efficiency), 3.75, accuracy: 1e-9)
+
+        XCTAssertEqual(summary.totalValidDistance, 500)
+        XCTAssertEqual(summary.exactMatchedDistance, 500)
+        XCTAssertEqual(summary.exactMatchedKWh, 130, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(summary.exactEfficiency), 500.0 / 130.0, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(summary.approximateEfficiency), 500.0 / 130.0, accuracy: 1e-9)
+        XCTAssertEqual(summary.totalKWh, 215, accuracy: 1e-9)
+        XCTAssertEqual(summary.totalChargingCost, 69)
+        // Initial baseline ($12) and missed-charge break ($20) are both excluded from measured distance cost:
+        // ($15 + $10 + $12) / 500 = $0.074 -> $0.07 display, $0.074 exact.
+        XCTAssertEqual(summary.costPerDistance, dec("0.07"))
+        XCTAssertEqual(summary.exactCostPerDistance, dec("0.074"))
+    }
+
+    func testMissedPreviousWithoutSoCAndRollbackPrecedenceAndLegacyJSON() throws {
+        let rolling = BEVCalculator.calculate(sessions: [
+            charge(0, 1_000, 30),
+            charge(1, 1_120, 30),
+            charge(2, 2_000, 50, missed: true),
+            charge(3, 2_150, 30),
+        ])
+        XCTAssertEqual(notes(rolling), [.initialBaseline, .openRollingOnly, .missedBreak, .openRollingOnly])
+        XCTAssertEqual(rolling.totalValidDistance, 270)
+        XCTAssertEqual(try XCTUnwrap(rolling.approximateEfficiency), 4.5, accuracy: 1e-9)
+
+        // Odometer rollback takes precedence when both rollback and missedPrevious are set.
+        let unapprovedRollback = BEVCalculator.calculate(sessions: [
+            charge(0, 10_000, 30, end: 80),
+            charge(1, 100, 25, end: 80, missed: true, rollback: false),
+            charge(2, 300, 40, end: 80),
+            charge(3, 500, 50, end: 80),
+        ])
+        XCTAssertEqual(notes(unapprovedRollback), [.initialBaseline, .odometerRollback, .initialBaseline, .matchedSoCSpan])
+        XCTAssertEqual(unapprovedRollback.totalValidDistance, 200)
+
+        // Legacy JSON encoded before `missedPrevious` existed decodes cleanly with `missedPrevious == false`.
+        let flagged = charge(1, 1_500, 42, cost: dec("11.50"), start: 20, end: 80, missed: true)
+        XCTAssertEqual(try roundTrip(flagged), flagged)
+        var legacyObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(flagged)) as? [String: Any]
+        )
+        legacyObject.removeValue(forKey: "missedPrevious")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let decodedLegacy = try JSONDecoder().decode(BEVChargeSession.self, from: legacyData)
+        XCTAssertFalse(decodedLegacy.missedPrevious)
+        XCTAssertEqual(decodedLegacy.odometer, 1_500)
+    }
+}
+
+// MARK: - Contiguous trend chain segmentation
+
+final class TrendSegmentationTests: XCTestCase {
+    private let carID = UUID()
+
+    private func snapshot(
+        _ dayOffset: Double,
+        _ odometer: Double,
+        _ quantity: Double,
+        cost: Decimal,
+        full: Bool = true,
+        missed: Bool = false,
+        rollback: Bool = false,
+        endSoC: Double? = nil
+    ) -> FuelEntrySnapshot {
+        let stamp = day(dayOffset)
+        return FuelEntrySnapshot(
+            recordID: UUID(),
+            vehicleID: carID,
+            date: stamp,
+            odometer: odometer,
+            quantity: quantity,
+            totalCost: cost,
+            isFull: full,
+            missedPrevious: missed,
+            rollbackApproved: rollback,
+            endSoCPercent: endSoC,
+            createdAt: stamp,
+            updatedAt: stamp
+        )
+    }
+
+    func testFuelChainSegmentIDBreaksAcrossMissedFillAndRollbacksWhileBridgingPartials() {
+        let entries = [
+            snapshot(0, 1_000, 10, cost: 35),
+            snapshot(1, 1_150, 4, cost: 14, full: false),
+            snapshot(2, 1_300, 6, cost: 21),
+            snapshot(3, 1_600, 10, cost: 36),
+            // Unlogged fill breaks chain 0 -> starts chain 1.
+            snapshot(4, 2_400, 10, cost: 34, missed: true),
+            snapshot(5, 2_700, 10, cost: 36),
+            snapshot(6, 3_000, 12, cost: 42),
+            // Approved odometer rollback breaks chain 1 -> starts chain 2.
+            snapshot(7, 100, 10, cost: 35, rollback: true),
+            snapshot(8, 400, 10, cost: 33),
+            // Unapproved rollback + subsequent baseline also advance to a distinct chain segment.
+            snapshot(9, 50, 10, cost: 30, rollback: false),
+            snapshot(10, 200, 10, cost: 32),
+            snapshot(11, 500, 10, cost: 30),
+        ]
+        let evaluated = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: entries)
+        XCTAssertEqual(evaluated.efficiencyPoints.count, 6)
+        XCTAssertEqual(evaluated.costPoints.count, 6)
+        XCTAssertEqual(evaluated.efficiencyPoints.map(\.chainSegmentID), evaluated.costPoints.map(\.chainSegmentID))
+
+        let segments = evaluated.efficiencyPoints.map(\.chainSegmentID)
+        XCTAssertEqual(segments[0], segments[1], "Partial + closing full + next full share segment 0")
+        XCTAssertLessThan(segments[1], segments[2], "Missed fill starts a new segment")
+        XCTAssertEqual(segments[2], segments[3], "Contiguous fills after missed break share segment")
+        XCTAssertLessThan(segments[3], segments[4], "Approved rollback starts a new segment")
+        XCTAssertLessThan(segments[4], segments[5], "Unapproved rollback starts a new segment")
+    }
+
+    func testBEVChainSegmentIDBreaksAcrossMissedChargeAndRollback() {
+        let sessions = [
+            snapshot(0, 1_000, 40, cost: 12, endSoC: 80),
+            snapshot(1, 1_100, 20, cost: 6, endSoC: 60),
+            snapshot(2, 1_300, 55, cost: 15, endSoC: 80),
+            // Missed charge breaks chain.
+            snapshot(3, 2_200, 45, cost: 18, missed: true, endSoC: 75),
+            snapshot(4, 2_400, 50, cost: 14, endSoC: 75),
+            // Approved rollback breaks chain again.
+            snapshot(5, 50, 30, cost: 9, rollback: true, endSoC: 80),
+            snapshot(6, 250, 50, cost: 15, endSoC: 80),
+        ]
+        let evaluated = TrendSeriesBuilder.evaluate(preset: .bevMiles, fuel: sessions)
+        XCTAssertEqual(evaluated.efficiencyPoints.map(\.chainSegmentID), [0, 0, 1, 2])
+        XCTAssertEqual(evaluated.costPoints.map(\.chainSegmentID), [0, 0, 1, 2])
+        XCTAssertEqual(
+            evaluated.efficiencyPoints.map(\.kind),
+            [.approximateRolling, .exactMatchedSoC, .exactMatchedSoC, .exactMatchedSoC]
+        )
+    }
+
+    func testWeightedAverageCostPerDistanceAlwaysLiesWithinPlottedChartPointBounds() throws {
+        // Regression test for P1-1: baseline charges, zero-distance top-ups at a baseline, missed-charge resets,
+        // and unapproved rollback resets must never inflate weightedAverage outside [min(chartPoints), max(chartPoints)].
+        let scenarios: [(String, UnitPreset, [FuelEntrySnapshot])] = [
+            ("BEV single span with expensive baseline", .bevMiles, [
+                snapshot(0, 1_000, 60, cost: dec("28.00"), endSoC: 80),
+                snapshot(0.1, 1_000, 5, cost: dec("4.00"), endSoC: 85),
+                snapshot(1, 1_200, 50, cost: dec("10.00"), endSoC: 80),
+            ]),
+            ("BEV missed-charge reset + zero-distance top-up at reset", .bevMiles, [
+                snapshot(0, 1_000, 45, cost: dec("18.00"), endSoC: 80),
+                snapshot(1, 1_200, 50, cost: dec("15.00"), endSoC: 80),
+                snapshot(4, 2_500, 55, cost: dec("25.00"), missed: true, endSoC: 60),
+                snapshot(4.1, 2_500, 10, cost: dec("6.00"), endSoC: 70),
+                snapshot(5, 2_600, 25, cost: dec("10.00"), endSoC: 80),
+                snapshot(6, 2_800, 55, cost: dec("12.00"), endSoC: 70),
+            ]),
+            ("BEV unapproved rollback reset", .bevKilometers, [
+                snapshot(0, 10_000, 40, cost: dec("30.00"), endSoC: 80),
+                snapshot(1, 10_250, 45, cost: dec("20.00"), endSoC: 80),
+                snapshot(2, 100, 35, cost: dec("22.00"), rollback: false, endSoC: 80),
+                snapshot(3, 300, 38, cost: dec("18.00"), endSoC: 80),
+                snapshot(4, 600, 52, cost: dec("18.00"), endSoC: 80),
+            ]),
+            ("ICE fuel multi-span with missed break and partial", .usMPG, [
+                snapshot(0, 1_000, 12, cost: dec("48.00")),
+                snapshot(1, 1_150, 4, cost: dec("14.00"), full: false),
+                snapshot(2, 1_300, 6, cost: dec("22.00")),
+                snapshot(3, 2_100, 11, cost: dec("44.00"), missed: true),
+                snapshot(4, 2_400, 10, cost: dec("30.00")),
+            ]),
+        ]
+
+        for (label, preset, entries) in scenarios {
+            let evaluated = TrendSeriesBuilder.evaluate(preset: preset, fuel: entries)
+            let plotted = evaluated.costPoints.map(\.value)
+            let minPoint = try XCTUnwrap(plotted.min(), label)
+            let maxPoint = try XCTUnwrap(plotted.max(), label)
+            let exactAvg = try XCTUnwrap(evaluated.exactCostPerDistance, label)
+            let displayAvg = try XCTUnwrap(evaluated.costPerDistance, label)
+
+            XCTAssertGreaterThanOrEqual(exactAvg, minPoint, "\(label): exact average \(exactAvg) < min \(minPoint)")
+            XCTAssertLessThanOrEqual(exactAvg, maxPoint, "\(label): exact average \(exactAvg) > max \(maxPoint)")
+            XCTAssertEqual(displayAvg, UnitConversions.roundCurrencyHalfUp(exactAvg, scale: 2), label)
+        }
+    }
+
+    func testExactVsDisplayCostPerDistancePrecisionPreventsRuleMarkDrift() {
+        // Regression test for P2-2: two identical $6.40 / 100 mi spans each plot at 0.0640.
+        // Display precision rounds half-up to 2 places ($0.06), while exactCostPerDistance keeps 4 places (0.064)
+        // so the chart RuleMark passes directly through the 0.0640 points instead of drifting 0.4 cents below them.
+        for preset in [UnitPreset.usMPG, .bevMiles] {
+            let entries = [
+                snapshot(0, 1_000, 10, cost: dec("19.00"), endSoC: 80),
+                snapshot(1, 1_100, 8, cost: dec("6.40"), endSoC: 80),
+                snapshot(2, 1_200, 8, cost: dec("6.40"), endSoC: 80),
+            ]
+            let evaluated = TrendSeriesBuilder.evaluate(preset: preset, fuel: entries)
+            XCTAssertEqual(evaluated.costPoints.map(\.value), [dec("0.064"), dec("0.064")], "\(preset)")
+            XCTAssertEqual(evaluated.costPerDistance, dec("0.06"), "\(preset)")
+            XCTAssertEqual(evaluated.exactCostPerDistance, dec("0.064"), "\(preset)")
+        }
+
+        // Four-decimal exact precision ($6.25 / 100 km = 0.0625 vs display 0.06).
+        let metricBEV = TrendSeriesBuilder.evaluate(preset: .bevKilometers, fuel: [
+            snapshot(0, 500, 20, cost: dec("11.00")),
+            snapshot(1, 600, 18, cost: dec("6.25")),
+        ])
+        XCTAssertEqual(metricBEV.costPoints.map(\.value), [dec("0.0625")])
+        XCTAssertEqual(metricBEV.costPerDistance, dec("0.06"))
+        XCTAssertEqual(metricBEV.exactCostPerDistance, dec("0.0625"))
+    }
+
+    func testInvalidFuelEntryBreaksTrendChainSegmentMatchingBEV() {
+        // Regression test for P3-6: an invalid fuel entry (e.g. zero or negative quantity) must break the
+        // fuel chart chainSegmentID just as BEV .invalidInput does.
+        let invalidZero = snapshot(2, 1_450, 0, cost: 30)
+        let fuelEntries = [
+            snapshot(0, 1_000, 10, cost: 35),
+            snapshot(1, 1_300, 10, cost: 36),
+            invalidZero,
+            snapshot(3, 1_600, 10, cost: 33),
+            snapshot(4, 1_900, 10, cost: 34),
+        ]
+        let evaluatedFuel = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: fuelEntries)
+        XCTAssertEqual(evaluatedFuel.fuelNotesByID[invalidZero.recordID], .invalidQuantity)
+        XCTAssertEqual(evaluatedFuel.efficiencyPoints.count, 3)
+        XCTAssertEqual(evaluatedFuel.costPoints.count, 3)
+        let fuelSegments = evaluatedFuel.efficiencyPoints.map(\.chainSegmentID)
+        XCTAssertEqual(fuelSegments, evaluatedFuel.costPoints.map(\.chainSegmentID))
+        XCTAssertLessThan(fuelSegments[0], fuelSegments[1], "Invalid fuel entry must break the chart line")
+        XCTAssertEqual(fuelSegments[1], fuelSegments[2], "Subsequent contiguous fills share the new segment")
+
+        let bevEntries = [
+            snapshot(0, 1_000, 30, cost: 10, endSoC: 80),
+            snapshot(1, 1_300, 30, cost: 12, endSoC: 80),
+            snapshot(2, 1_450, 0, cost: 5, endSoC: 80),
+            snapshot(3, 1_600, 30, cost: 11, endSoC: 80),
+            snapshot(4, 1_900, 30, cost: 12, endSoC: 80),
+        ]
+        let evaluatedBEV = TrendSeriesBuilder.evaluate(preset: .bevMiles, fuel: bevEntries)
+        let bevSegments = evaluatedBEV.efficiencyPoints.map(\.chainSegmentID)
+        XCTAssertLessThan(bevSegments[0], bevSegments[1])
+        XCTAssertEqual(bevSegments[1], bevSegments[2])
+    }
+
+    func testTrendSegmentationUnorderedSameDateAndCombinedMissedPartialEntries() {
+        // 1. Unordered input produces identical segmented evaluation as canonical order (ICE & BEV).
+        let canonicalFuel = [
+            snapshot(0, 1_000, 10, cost: 35),
+            snapshot(1, 1_300, 10, cost: 36),
+            snapshot(2, 2_000, 10, cost: 34, missed: true),
+            snapshot(3, 2_300, 10, cost: 35),
+        ]
+        let expectedFuel = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: canonicalFuel)
+        for perm in permutations(canonicalFuel) {
+            XCTAssertEqual(TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: perm), expectedFuel)
+        }
+
+        let canonicalBEV = [
+            snapshot(0, 1_000, 40, cost: 12, endSoC: 80),
+            snapshot(1, 1_200, 50, cost: 15, endSoC: 80),
+            snapshot(2, 2_000, 45, cost: 18, missed: true, endSoC: 70),
+            snapshot(3, 2_200, 40, cost: 14, endSoC: 70),
+        ]
+        let expectedBEV = TrendSeriesBuilder.evaluate(preset: .bevMiles, fuel: canonicalBEV)
+        for perm in permutations(canonicalBEV) {
+            XCTAssertEqual(TrendSeriesBuilder.evaluate(preset: .bevMiles, fuel: perm), expectedBEV)
+        }
+
+        // 2. Same-date entries (road-trip multi-fill day + same-odometer split stop) sort deterministically.
+        let sameDay = day(5)
+        let morning = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: sameDay, odometer: 1_000, quantity: 10, totalCost: 35,
+            createdAt: sameDay, updatedAt: sameDay
+        )
+        let midday = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: sameDay, odometer: 1_300, quantity: 10, totalCost: 30,
+            createdAt: sameDay.addingTimeInterval(60), updatedAt: sameDay
+        )
+        let splitTopUp = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: sameDay, odometer: 1_300, quantity: 2, totalCost: 6,
+            createdAt: sameDay.addingTimeInterval(120), updatedAt: sameDay
+        )
+        let evening = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: sameDay, odometer: 1_600, quantity: 12, totalCost: 36,
+            createdAt: sameDay.addingTimeInterval(180), updatedAt: sameDay
+        )
+        let sameDateEval = TrendSeriesBuilder.evaluate(
+            preset: .usMPG, fuel: [evening, splitTopUp, morning, midday]
+        )
+        XCTAssertEqual(sameDateEval.efficiencyPoints.map(\.id), [midday.recordID, evening.recordID])
+        XCTAssertEqual(sameDateEval.efficiencyPoints.map(\.chainSegmentID), [0, 0])
+        // Split top-up ($6 at 1,300) raises midday's cost point from $30/300 ($0.10) to $36/300 ($0.12).
+        XCTAssertEqual(sameDateEval.costPoints.map(\.value), [dec("0.12"), dec("0.12")])
+
+        // 3. Combined missed + partial fill breaks chain, discards unanchored partials, and starts fresh at next full fill.
+        let missedPartial = snapshot(2, 2_000, 4, cost: 14, full: false, missed: true)
+        let unanchoredPartial = snapshot(3, 2_100, 3, cost: 11, full: false)
+        let freshFullBaseline = snapshot(4, 2_200, 8, cost: 28, full: true)
+        let postBaselineFull = snapshot(5, 2_500, 10, cost: 36, full: true)
+        let combinedEval = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: [
+            snapshot(0, 1_000, 10, cost: 35),
+            snapshot(1, 1_300, 10, cost: 33),
+            missedPartial,
+            unanchoredPartial,
+            freshFullBaseline,
+            postBaselineFull,
+        ])
+        XCTAssertEqual(combinedEval.fuelNotesByID[missedPartial.recordID], .missedBreak)
+        XCTAssertEqual(combinedEval.fuelNotesByID[unanchoredPartial.recordID], .partialPending)
+        XCTAssertEqual(combinedEval.fuelNotesByID[freshFullBaseline.recordID], .initialBaseline)
+        XCTAssertEqual(combinedEval.efficiencyPoints.count, 2)
+        XCTAssertEqual(combinedEval.costPoints.count, 2)
+        XCTAssertLessThan(combinedEval.efficiencyPoints[0].chainSegmentID, combinedEval.efficiencyPoints[1].chainSegmentID)
+        // Only postBaselineFull ($36 over 300 mi = $0.12) counts in the new segment; unanchored partials never leak in.
+        XCTAssertEqual(combinedEval.costPoints.map(\.value), [dec("0.11"), dec("0.12")])
     }
 }

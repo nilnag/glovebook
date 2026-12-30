@@ -72,14 +72,118 @@ public struct CSVFuelRow: Sendable, Equatable {
     }
 }
 
+public struct CSVDateSample: Sendable, Equatable {
+    /// 1-indexed physical line in the source CSV text.
+    public let line: Int
+    /// Raw date cell value before parsing (for example, `"03/04/2026"`).
+    public let rawText: String
+    /// Parsed timestamp in the target time zone.
+    public let parsedDate: Date
+    /// True when written with slashes and both month and day components are in `1...12` (`MM/dd` vs. `dd/MM` ambiguity).
+    public let isAmbiguousSlashDate: Bool
+
+    public init(line: Int, rawText: String, parsedDate: Date, isAmbiguousSlashDate: Bool = false) {
+        self.line = line
+        self.rawText = rawText
+        self.parsedDate = parsedDate
+        self.isAmbiguousSlashDate = isAmbiguousSlashDate
+    }
+}
+
 public struct CSVImportResult: Sendable, Equatable {
     public let rows: [CSVFuelRow]
     /// At most one error (the first problem found) for each rejected row.
     public let rowErrors: [CSVParseError]
+    /// Parsed date provenance parallel to `rows` (1-to-1 with `rows`).
+    public let rowDateSamples: [CSVDateSample]
 
-    public init(rows: [CSVFuelRow], rowErrors: [CSVParseError]) {
+    public init(rows: [CSVFuelRow], rowErrors: [CSVParseError], rowDateSamples: [CSVDateSample] = []) {
         self.rows = rows
         self.rowErrors = rowErrors
+        self.rowDateSamples = rowDateSamples
+    }
+}
+
+/// Pure staged CSV deduplication and sample-date selection plan (zero persistence side effects).
+public struct CSVStagingEvaluation: Sendable, Equatable {
+    public let validRows: [CSVFuelRow]
+    public let duplicateCount: Int
+    public let dateSamples: [CSVDateSample]
+    public let rowErrors: [CSVParseError]
+
+    public init(
+        text: String,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode,
+        existing: [FuelEntrySnapshot],
+        timeZone: TimeZone = .current,
+        maxDateSamples: Int = 5
+    ) throws {
+        let parsed = try CSVEngine.importFuelCSV(
+            text, preset: preset, priceColumnMode: priceMode, defaultTimeZone: timeZone
+        )
+        var known = Set(existing.map(DedupeKey.init))
+        var keptRows: [CSVFuelRow] = []
+        var keptSamples: [CSVDateSample] = []
+        for (index, row) in parsed.rows.enumerated() {
+            if known.insert(DedupeKey(row)).inserted {
+                keptRows.append(row)
+                if index < parsed.rowDateSamples.count {
+                    keptSamples.append(parsed.rowDateSamples[index])
+                }
+            }
+        }
+        validRows = keptRows
+        duplicateCount = parsed.rows.count - keptRows.count
+        rowErrors = parsed.rowErrors
+
+        // Choose up to `maxDateSamples` dates from valid rows (or all parsed rows when all rows are duplicates),
+        // prioritizing ambiguous `MM/dd` slash dates first so users catch day/month swaps before importing.
+        let pool = keptSamples.isEmpty ? parsed.rowDateSamples : keptSamples
+        let limit = max(0, maxDateSamples)
+        if pool.count <= limit {
+            dateSamples = pool
+        } else {
+            var chosenIndices = Set<Int>()
+            for (idx, sample) in pool.enumerated() where sample.isAmbiguousSlashDate && chosenIndices.count < limit {
+                chosenIndices.insert(idx)
+            }
+            if chosenIndices.count < limit, !pool.isEmpty {
+                chosenIndices.insert(0)
+            }
+            if chosenIndices.count < limit, pool.count > 1 {
+                chosenIndices.insert(pool.count - 1)
+            }
+            for idx in pool.indices where chosenIndices.count < limit {
+                chosenIndices.insert(idx)
+            }
+            dateSamples = chosenIndices.sorted().map { pool[$0] }
+        }
+    }
+
+    private struct DedupeKey: Hashable {
+        let time: Double
+        let odometer, quantity: Double
+        let cost: Decimal
+        let isFull, missedPrevious: Bool
+        let notes: String
+        let receipt: String?
+
+        init(_ entry: FuelEntrySnapshot) {
+            (time, odometer, quantity) = (entry.date.timeIntervalSinceReferenceDate, entry.odometer, entry.quantity)
+            (cost, isFull, missedPrevious) = (entry.totalCost, entry.isFull, entry.missedPrevious)
+            (notes, receipt) = (Self.trimmed(entry.notes), entry.receiptFilename?.lowercased())
+        }
+
+        init(_ row: CSVFuelRow) {
+            (time, odometer, quantity) = (row.date.timeIntervalSinceReferenceDate, row.odometer, row.quantity)
+            (cost, isFull, missedPrevious) = (row.totalCost, row.isFull, row.missedPrevious)
+            (notes, receipt) = (Self.trimmed(row.notes), row.receiptFilename?.lowercased())
+        }
+
+        private static func trimmed(_ text: String) -> String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 }
 
@@ -383,19 +487,22 @@ public enum CSVEngine: Sendable {
             ?? (preset == .generic && header.fields == glovebookExportHeaders)
 
         var rows: [CSVFuelRow] = []
+        var rowSamples: [CSVDateSample] = []
         var rowErrors: [CSVParseError] = []
         for record in records.dropFirst() where !record.fields.allSatisfy({ trimmed($0).isEmpty }) {
             do {
-                rows.append(try fuelRow(
+                let (parsedRow, sample) = try fuelRow(
                     record, columns: columns, columnCount: header.fields.count,
                     priceColumnMode: priceColumnMode, stripsFormulaPrefix: shouldStripFormulaPrefix,
                     timeZone: defaultTimeZone
-                ))
+                )
+                rows.append(parsedRow)
+                rowSamples.append(sample)
             } catch let error as CSVParseError {
                 rowErrors.append(error)
             }
         }
-        return CSVImportResult(rows: rows, rowErrors: rowErrors)
+        return CSVImportResult(rows: rows, rowErrors: rowErrors, rowDateSamples: rowSamples)
     }
 
     private static func fuelRow(
@@ -405,7 +512,7 @@ public enum CSVEngine: Sendable {
         priceColumnMode: CSVPriceColumnMode,
         stripsFormulaPrefix: Bool,
         timeZone: TimeZone
-    ) throws -> CSVFuelRow {
+    ) throws -> (CSVFuelRow, CSVDateSample) {
         func fail(_ message: String) -> CSVParseError {
             CSVParseError(line: record.line, message: message)
         }
@@ -495,7 +602,7 @@ public enum CSVEngine: Sendable {
             throw fail("Invalid receipt filename: \(receipt).")
         }
 
-        return CSVFuelRow(
+        let row = CSVFuelRow(
             date: date,
             odometer: odometer,
             quantity: quantity,
@@ -505,6 +612,22 @@ public enum CSVEngine: Sendable {
             notes: text(columns.notes),
             receiptFilename: receipt.isEmpty ? nil : receipt
         )
+        let sample = CSVDateSample(
+            line: record.line,
+            rawText: dateText,
+            parsedDate: date,
+            isAmbiguousSlashDate: isAmbiguousSlashDate(dateText)
+        )
+        return (row, sample)
+    }
+
+    private static func isAmbiguousSlashDate(_ rawText: String) -> Bool {
+        guard let match = rawText.wholeMatch(
+            of: #/([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4}|[0-9]{2})(?:[T ].+)?/#
+        ), let first = Int(match.1), let second = Int(match.2) else {
+            return false
+        }
+        return (1...12).contains(first) && (1...12).contains(second) && first != second
     }
 
     // MARK: - Fuel export
@@ -666,5 +789,36 @@ public enum CSVEngine: Sendable {
 
         let fraction = nanoseconds == 0 ? "" : "." + padded(nanoseconds, 9)
         return "\(day)T\(padded(parts.hour, 2)):\(padded(parts.minute, 2)):\(padded(parts.second, 2))\(fraction)Z"
+    }
+}
+
+/// Atomic pair of loaded CSV text and its originating filename so re-staging can never mix
+/// one file's rows with another file's name after an unreadable or oversized file pick.
+public struct LoadedCSVSource: Sendable, Equatable {
+    public let text: String
+    public let filename: String
+
+    public init(text: String, filename: String) {
+        self.text = text
+        self.filename = filename
+    }
+
+    /// Resolves the next atomic loaded CSV source after a file-pick or re-stage attempt.
+    /// - Parameters:
+    ///   - previous: Previously loaded source, preserved only when the user cancelled the file picker.
+    ///   - cancelled: `true` when the file picker was cancelled without selecting a new file.
+    ///   - rawText: Newly read CSV text when file reading succeeded, or `nil` when reading failed (e.g. unreadable or >16 MB).
+    ///   - filename: Originating filename associated with `rawText`.
+    /// - Returns: Updated `LoadedCSVSource` when both `rawText` and `filename` exist, `previous` on cancel,
+    ///   or `nil` whenever a non-cancelled attempt failed before producing `rawText`.
+    public static func resolve(
+        previous: LoadedCSVSource?,
+        cancelled: Bool = false,
+        rawText: String?,
+        filename: String?
+    ) -> LoadedCSVSource? {
+        if cancelled { return previous }
+        guard let rawText, let filename else { return nil }
+        return LoadedCSVSource(text: rawText, filename: filename)
     }
 }

@@ -35,8 +35,10 @@ struct ReceiptSection: View {
             }
         } header: {
             Text("Receipt")
+                .foregroundStyle(GarageTheme.muted)
         } footer: {
             Text("GPS & camera EXIF stripped automatically")
+                .foregroundStyle(GarageTheme.muted)
         }
         .task { await loadSaved() }
         .onChange(of: selection) { _, item in if let item { load(item) } }

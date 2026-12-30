@@ -39,7 +39,9 @@ The US App Store indexes both `en-US` and `es-MX`.
 - **Press Kit URL:** `https://nilnag.github.io/glovebook/press.html`
 - **Direct Contact Email:** `nilnag@stevenhay.com`
 - **Public Source Code:** `https://github.com/nilnag/glovebook`
+- **Public Issue Tracker:** `https://github.com/nilnag/glovebook/issues`
 - **Private Vulnerability Reporting:** `https://github.com/nilnag/glovebook/security`
+- **Studio Website:** `https://nilnag.github.io/`
 
 ## App Store Description
 
@@ -48,14 +50,15 @@ Keep your car's fuel, charging, and service history in one private log. No ads, 
 Glovebook is for people who want to know what their car costs, what it needs next, and what to show a buyer. It works offline, and your records stay on your device unless you turn on optional private cloud sync.
 
 ### Log a Fill-Up or Charge at the Pump
+- Open quick entry in one tap from Garage, Log, or Trends with the active vehicle named clearly at the top.
 - Enter the odometer, quantity, and price. Glovebook works out the total or the unit price for you.
 - See your last odometer reading while you type, and get a warning if a new reading looks wrong.
-- Mark partial and missed fill-ups so they do not distort your fuel economy.
+- Mark partial fill-ups or missed fuel and charging stops so they do not distort efficiency.
 
 ### See Real Efficiency in Your Units
 - Use US MPG, L/100km, km/L, or Imperial MPG for gas and diesel cars.
 - Use mi/kWh or kWh/100km for battery electric cars. Glovebook labels each result as exact or approximate.
-- Follow efficiency and running costs in clear charts, or read the same figures as a table.
+- Follow efficiency and running costs in clear charts with breaks across missed stops, or read the same figures as a table.
 
 ### Stay Ahead of Maintenance
 - Set reminders by time, distance, or both. Whichever comes first counts.
@@ -68,7 +71,7 @@ Glovebook is for people who want to know what their car costs, what it needs nex
 - Receipt photos are not redacted, so check them for printed personal details before you include them.
 
 ### Bring Your Records In, and Take Them Out
-- Import popular fuel-log CSV exports, or any CSV file with matching columns.
+- Preview sample parsed dates, skipped duplicates, and exact line errors before importing fuel-log CSV exports.
 - Export fill-ups and charges as CSV at any time.
 - Save a full backup with every vehicle, entry, reminder, and receipt photo on your device. Merge it later, or use it to replace your log.
 
@@ -122,11 +125,11 @@ Export every App Store and website screenshot as an **opaque sRGB PNG (`hasAlpha
 - [ ] **Turn sync on for the store build:** `archive-testflight.sh` leaves iCloud out by default. Pass `--enable-icloud` for the App Store archive, or remove the sync claims from the listing and website.
 - [ ] **Deploy the CloudKit schema to Production:** In CloudKit Console, deploy the schema of the app's private container from Development to Production. TestFlight and App Store builds use Production, so sync fails there without this step. Then confirm sync in a TestFlight build on **2 devices**. The archive flag and entitlement checks do not prove that the schema is deployed.
 - [ ] **Point the rating link at the app:** `"Rate on the App Store"` opens the store's home page until the app has its own App Store ID.
-- [ ] **Settle the camera text:** `iOS-Info.plist` has a camera usage message, but the app adds receipts only through the photo picker. Remove the message, or add camera capture before you submit.
+- [x] **Camera usage key settled for v1.0 (`R1`):** `NSCameraUsageDescription` has been removed from `iOS-Info.plist` because v1.0 imports receipts strictly through the system `PhotosPicker`. Re-introduce a scoped camera string only in `v1.1` (`R2`) when optional camera receipt/VIN scan is wired.
 
-### Mac Distribution Checklist
+### Mac Distribution Checklist (Deferred to v1.1)
 
-The Mac app is in **local QA** only. The macOS icon slots are wired in `Assets.xcassets/AppIcon.appiconset/Contents.json`. Finish every item below before you claim that the Mac app is ready for TestFlight or the App Store.
+v1.0 targets **iOS 17+ and iPadOS 17+** first. The `GlovebookMac` target is retained in **local QA** only, and the macOS icon slots remain wired in `Assets.xcassets/AppIcon.appiconset/Contents.json`. Finish every item below in **v1.1** before claiming that the Mac app is ready for TestFlight or the Mac App Store.
 
 - [ ] **Mac App Sandbox:** `GlovebookMac` builds with `ENABLE_APP_SANDBOX = NO`. The Mac App Store requires the sandbox. Turn it on with user-selected file access, then test import, export, backup, and restore again.
 - [ ] **Existing Mac data:** The sandbox moves the app's storage into a container. Decide how local QA records move there, and update the Mac steps in `site/privacy.html`.

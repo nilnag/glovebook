@@ -24,6 +24,13 @@ enum Display {
 
     static func accuracy(_ kind: BEVEfficiencyKind) -> String {
         switch kind {
+        case .exactMatchedSoC: String(localized: "Exact (matched SoC ±2%)")
+        case .approximateRolling: String(localized: "Approximate")
+        }
+    }
+
+    static func shortAccuracy(_ kind: BEVEfficiencyKind) -> String {
+        switch kind {
         case .exactMatchedSoC: String(localized: "Exact")
         case .approximateRolling: String(localized: "Approx")
         }
@@ -83,7 +90,7 @@ enum Display {
 
     static func parseDouble(_ text: String) -> Double? { parse(text).flatMap { Double($0.description) } }
 
-    // MARK: Messages
+    // MARK: Messages & Level 3 Diagnostic Codes
 
     static func error(_ error: any Error, vehicles: [VehicleSnapshot] = []) -> String {
         if let error = error as? CSVParseError { return csvError(error) }
@@ -111,6 +118,78 @@ enum Display {
         }
     }
 
+    /// Copyable Level 3 diagnostic token for bug reports. Constructed strictly from static error categories,
+    /// line numbers, and integer error codes so VINs, license plates, vehicle names, and receipt contents never leak.
+    static func diagnosticCode(for error: any Error) -> String {
+        if let csv = error as? CSVParseError {
+            return "GB-CSV-L\(csv.line)"
+        }
+        if let transfer = error as? DataTransferError {
+            return switch transfer {
+            case .vehicleNotFound: "GB-DB-VEHICLE-MISSING"
+            case .invalidRecord(let inner): "GB-DB-\(diagnosticCode(for: inner))"
+            case .staleRecord: "GB-DB-STALE-RECORD"
+            }
+        }
+        if let backupDir = error as? BackupDirectoryError {
+            return switch backupDir {
+            case .invalidDirectory: "GB-PKG-INVALID-DIR"
+            case .symbolicLinkRejected: "GB-PKG-SYMLINK"
+            case .fileTooLarge: "GB-PKG-FILE-TOO-LARGE"
+            case .packageTooLarge: "GB-PKG-TOO-LARGE"
+            case .tooManyFiles: "GB-PKG-TOO-MANY-FILES"
+            case .missingFile: "GB-PKG-MISSING-FILE"
+            case .unreadableFile: "GB-PKG-UNREADABLE"
+            case .writeFailed: "GB-PKG-WRITE-FAILED"
+            case .validation(let inner): diagnosticCode(for: inner)
+            }
+        }
+        if let validation = error as? BackupValidationError {
+            return switch validation {
+            case .unsupportedFormatVersion(let version): "GB-BKP-VER-\(version)"
+            case .missingFile: "GB-BKP-MISSING-FILE"
+            case .unexpectedFile: "GB-BKP-UNEXPECTED-FILE"
+            case .invalidPath: "GB-BKP-INVALID-PATH"
+            case .checksumMismatch: "GB-BKP-SHA256-MISMATCH"
+            case .countMismatch: "GB-BKP-COUNT-MISMATCH"
+            case .duplicateRecordID: "GB-BKP-DUPLICATE-ID"
+            case .invalidValue: "GB-BKP-INVALID-VALUE"
+            case .missingReceiptBlob: "GB-BKP-MISSING-RECEIPT"
+            case .incompatibleVehicleUnits: "GB-BKP-UNIT-MISMATCH"
+            case .decodingFailed: "GB-BKP-DECODE-FAILED"
+            }
+        }
+        if let imageError = error as? ReceiptImageError {
+            return switch imageError {
+            case .emptyInput: "GB-IMG-EMPTY"
+            case .inputTooLarge: "GB-IMG-TOO-LARGE"
+            case .tooManyPixels: "GB-IMG-MAX-PIXELS"
+            case .unreadableImage: "GB-IMG-UNREADABLE"
+            case .encodingFailed: "GB-IMG-ENCODE"
+            case .sensitiveMetadataSurvived: "GB-IMG-METADATA-GUARD"
+            }
+        }
+        if let fileError = error as? ReceiptFileError {
+            return switch fileError {
+            case .missingFile: "GB-RCP-MISSING"
+            case .fileTooLarge: "GB-RCP-TOO-LARGE"
+            case .invalidFilename, .outsideDirectory, .symbolicLinkRejected, .unexpectedItem: "GB-RCP-INVALID-PATH"
+            }
+        }
+        if let binderError = error as? ResaleBinderError {
+            return switch binderError {
+            case .unsupportedUnits: "GB-PDF-UNITS"
+            case .cannotCreateDocument: "GB-PDF-CONTEXT"
+            }
+        }
+        if error is StoreNotOpenError {
+            return "GB-DB-NOT-OPEN"
+        }
+        let nsError = error as NSError
+        let cleanDomain = nsError.domain.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ".") }
+        return "GB-SYS-\(cleanDomain.isEmpty ? "ERR" : cleanDomain)-\(nsError.code)"
+    }
+
     static func csvError(_ error: CSVParseError) -> String {
         String(localized: "Line \(error.line): \(localized(error.message))")
     }
@@ -129,6 +208,7 @@ struct NumberField<Value: Sendable>: Sendable {
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     var isEmpty: Bool { trimmed.isEmpty }
+    var isModified: Bool { trimmed != initialText }
 
     /// The saved value if the text is unchanged. Otherwise the typed number, or nil if it cannot be read.
     private func value(parse: (String) -> Value?) -> Value? {

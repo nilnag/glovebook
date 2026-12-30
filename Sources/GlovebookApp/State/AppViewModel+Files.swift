@@ -2,6 +2,12 @@ import Foundation
 import GlovebookCore
 import GlovebookServices
 
+enum CSVStageOutcome: Equatable {
+    case cancelled
+    case staged(StagedCSVImport)
+    case failed(rawText: String?, filename: String?, message: String, diagnosticCode: String)
+}
+
 /// Everything that reads or writes a file: receipts, CSV, backups, and the binder.
 extension AppViewModel {
     func receiptImage(_ filename: String) async throws -> PlatformImage {
@@ -9,33 +15,82 @@ extension AppViewModel {
         return try await ReceiptThumbnail.decode(try await store.loadReceiptImageData(filename: filename))
     }
 
-    // MARK: CSV
+    // MARK: Staged CSV (Parse -> Preview -> Confirm / Cancel)
 
-    func importCSV(
-        from result: Result<URL, any Error>, into vehicle: VehicleSnapshot, preset: CSVImportPreset, priceMode: CSVPriceColumnMode
-    ) async -> CSVImportSummary {
-        var summary = CSVImportSummary()
+    /// Reads and parses a user-picked CSV file into a staged preview without mutating `SwiftData`.
+    func stageCSV(
+        from result: Result<URL, any Error>,
+        into vehicle: VehicleSnapshot,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode
+    ) async -> CSVStageOutcome {
+        var loadedText: String?
+        var filename: String?
         do {
             let url = try result.get()
-            let existing = fuelEntries.filter { $0.vehicleID == vehicle.recordID }
-            summary = try await withStore { store in
+            filename = url.lastPathComponent
+            let staged = try await withStore { store in
                 let text = try await store.readCSVText(at: url)
-                let plan = try await Task.detached {
-                    try CSVImportPlan(text: text, preset: preset, priceMode: priceMode, existing: existing)
-                }.value
-                var summary = CSVImportSummary(duplicateCount: plan.duplicateCount, rowErrors: plan.rowErrors)
-                guard !plan.rows.isEmpty else { return summary }
-                let saved = try await store.importFuelRowsWithReport(plan.rows, intoVehicleID: vehicle.recordID)
-                (summary.importedCount, summary.unresolvedReceiptCount) = (saved.importedCount, saved.unresolvedReceiptCount)
-                self.apply(try await store.loadSnapshot())
-                return summary
+                loadedText = text
+                return try await store.stageCSVImport(
+                    text: text,
+                    sourceFilename: url.lastPathComponent,
+                    intoVehicleID: vehicle.recordID,
+                    preset: preset,
+                    priceMode: priceMode
+                )
             }
+            return .staged(staged)
         } catch CocoaError.userCancelled {
-            return summary
+            return .cancelled
         } catch {
-            summary.failure = Display.error(error, vehicles: vehicles)
+            return .failed(
+                rawText: loadedText,
+                filename: filename,
+                message: Display.error(error, vehicles: vehicles),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            )
         }
-        return summary
+    }
+
+    /// Re-stages an already-read CSV string when the user switches preset or price-column meaning in the preview sheet.
+    func restageCSV(
+        text: String,
+        filename: String,
+        into vehicle: VehicleSnapshot,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode
+    ) async -> CSVStageOutcome {
+        do {
+            let staged = try await withStore { store in
+                try await store.stageCSVImport(
+                    text: text,
+                    sourceFilename: filename,
+                    intoVehicleID: vehicle.recordID,
+                    preset: preset,
+                    priceMode: priceMode
+                )
+            }
+            return .staged(staged)
+        } catch {
+            return .failed(
+                rawText: text,
+                filename: filename,
+                message: Display.error(error, vehicles: vehicles),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            )
+        }
+    }
+
+    /// Commits a staged CSV preview to `SwiftData` ONLY when the user taps `Import Valid Rows`.
+    func commitCSV(_ staged: StagedCSVImport) async -> Bool {
+        guard !staged.validRows.isEmpty else { return false }
+        let worked = await perform("CSV Import Failed") { store in
+            let saved = try await store.commitCSVImport(staged)
+            self.apply(try await store.loadSnapshot())
+            self.toast = String(localized: "Imported \(saved.importedCount) rows")
+        }
+        return worked
     }
 
     func exportCSV() async {
@@ -64,9 +119,16 @@ extension AppViewModel {
 
     func finishExport(_ result: Result<URL, any Error>, message: LocalizedStringResource) {
         switch result {
-        case .success: toast = String(localized: message)
-        case .failure(CocoaError.userCancelled): break
-        case .failure(let error): notice = AppNotice(title: "File Not Saved", message: Display.error(error, vehicles: vehicles))
+        case .success:
+            toast = String(localized: message)
+        case .failure(CocoaError.userCancelled):
+            break
+        case .failure(let error):
+            notice = AppNotice(
+                title: "File Not Saved",
+                message: Display.error(error, vehicles: vehicles),
+                diagnosticCode: Display.diagnosticCode(for: error)
+            )
         }
     }
 

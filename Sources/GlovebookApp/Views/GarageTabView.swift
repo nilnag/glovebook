@@ -4,7 +4,12 @@ import SwiftUI
 struct GarageTabView: View {
     @Environment(AppViewModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isVINRevealed = false
+
+    private var usesTwoColumnCards: Bool {
+        horizontalSizeClass == .regular && !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         NavigationStack {
@@ -13,12 +18,21 @@ struct GarageTabView: View {
                     ScrollView {
                         VStack(spacing: 14) {
                             vehicleSwitcher
-                            specsCard(vehicle)
-                            quickActions(vehicle)
-                            maintenanceCard(vehicle)
+                            quickLogHero(vehicle)
+                            if usesTwoColumnCards {
+                                HStack(alignment: .top, spacing: 14) {
+                                    specsCard(vehicle)
+                                    maintenanceCard(vehicle)
+                                }
+                            } else {
+                                specsCard(vehicle)
+                                maintenanceCard(vehicle)
+                            }
+                            transferButtons(vehicle)
                         }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
+                        .readableContentWidth()
                     }
                     .background(GarageTheme.screenBackground)
                 } else {
@@ -27,13 +41,7 @@ struct GarageTabView: View {
             }
             .navigationTitle("Garage")
             .inlineNavigationTitle()
-            .toolbar {
-                if model.activeVehicle != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Add Vehicle", systemImage: "plus") { model.activeSheet = .vehicle(nil) }
-                    }
-                }
-            }
+            .quickLogToolbar()
         }
         .onChange(of: model.activeVehicleID) { isVINRevealed = false }
     }
@@ -56,14 +64,24 @@ struct GarageTabView: View {
         }
     }
 
-    // MARK: Vehicle switcher
+    // MARK: Vehicle switcher + explicit Add Vehicle chip
 
     /// Scrolls sideways, or stacks at the largest text sizes so long names wrap instead of clipping.
     @ViewBuilder private var vehicleSwitcher: some View {
         if typeSize.isAccessibilitySize {
-            VStack(spacing: 10) { vehicleButtons }
+            VStack(spacing: 10) {
+                vehicleButtons
+                addVehicleChip
+            }
         } else {
-            ScrollView(.horizontal) { HStack(spacing: 10) { vehicleButtons } }.scrollIndicators(.hidden)
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    vehicleButtons
+                    addVehicleChip
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
         }
     }
 
@@ -83,12 +101,61 @@ struct GarageTabView: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44, alignment: .leading)
                 .background(
-                    isActive ? GarageTheme.navyButton : GarageTheme.cardBackground,
+                    isActive ? GarageTheme.jadeButton : GarageTheme.cardBackground,
                     in: .rect(cornerRadius: 14)
                 )
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isActive ? .isSelected : [])
+        }
+    }
+
+    private var addVehicleChip: some View {
+        Button {
+            model.activeSheet = .vehicle(nil)
+        } label: {
+            Label("Add Vehicle", systemImage: "plus")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(GarageTheme.jade)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44, alignment: .leading)
+                .background(GarageTheme.cardBackground, in: .rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(GarageTheme.separator, lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Primary quick-log hero bar
+
+    private func quickLogHero(_ vehicle: VehicleSnapshot) -> some View {
+        VStack(spacing: 10) {
+            Button {
+                model.activeSheet = .fuel(vehicle, nil)
+            } label: {
+                Label(
+                    vehicle.isBEV ? "Log Charge" : "Log Fill-Up",
+                    systemImage: vehicle.isBEV ? "bolt.fill" : "fuelpump.fill"
+                )
+            }
+            .buttonStyle(FilledButtonStyle(fill: GarageTheme.jadeButton))
+
+            AdaptiveRow {
+                Button {
+                    model.activeSheet = .service(vehicle, nil)
+                } label: {
+                    Label("Log Service", systemImage: "wrench.and.screwdriver.fill")
+                }
+                Button {
+                    model.activeSheet = .odometer(vehicle)
+                } label: {
+                    Label("Update Odometer", systemImage: "gauge.with.needle")
+                }
+            }
+            .buttonStyle(FilledButtonStyle(fill: GarageTheme.ironButton))
         }
     }
 
@@ -151,17 +218,7 @@ struct GarageTabView: View {
         }
     }
 
-    // MARK: Quick actions
-
-    private func quickActions(_ vehicle: VehicleSnapshot) -> some View {
-        VStack(spacing: 10) {
-            Button { model.activeSheet = .odometer(vehicle) } label: {
-                Label("Update Odometer", systemImage: "gauge.with.needle")
-            }
-            .buttonStyle(FilledButtonStyle(fill: GarageTheme.brassButton))
-            transferButtons(vehicle)
-        }
-    }
+    // MARK: Portability shortcuts
 
     private func transferButtons(_ vehicle: VehicleSnapshot) -> some View {
         AdaptiveRow {
@@ -174,7 +231,7 @@ struct GarageTabView: View {
             .accessibilityHint("Saves a .glovebookbackup file")
             .disabled(model.isBusy)
         }
-        .buttonStyle(FilledButtonStyle())
+        .buttonStyle(FilledButtonStyle(fill: GarageTheme.ironButton))
     }
 
     // MARK: Maintenance
@@ -229,7 +286,7 @@ private struct RuleRow: View {
             ProgressView(value: status.progress)
                 .tint(GarageTheme.accent(for: status.evaluation.status))
                 .accessibilityHidden(true)
-            Text(status.summary(unit)).font(.footnote).foregroundStyle(GarageTheme.muted)
+            Text(status.summary(unit)).font(.footnote.monospacedDigit()).foregroundStyle(GarageTheme.muted)
         }
         .frame(minHeight: 44)
         .contentShape(.rect)

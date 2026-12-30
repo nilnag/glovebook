@@ -24,8 +24,6 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSCameraUsageDescription</key>
-	<string>Glovebook uses the camera to capture maintenance receipt photos locally with GPS and camera metadata stripped before saving.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

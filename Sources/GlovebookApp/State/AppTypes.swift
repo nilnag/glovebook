@@ -4,9 +4,14 @@ import GlovebookServices
 
 enum AppTab: Hashable { case garage, log, trends, settings }
 
+struct StoreFailure: Equatable {
+    let message: String
+    let diagnosticCode: String
+}
+
 enum StorePhase: Equatable {
     case loading, ready
-    case failed(String)
+    case failed(StoreFailure)
 }
 
 enum ActiveSheet: Identifiable {
@@ -26,8 +31,8 @@ enum ActiveSheet: Identifiable {
         case .vehicle(let vehicle): "vehicle-\(vehicle?.recordID.uuidString ?? "new")"
         case .odometer(let vehicle): "odometer-\(vehicle.recordID)"
         case .rule(let vehicle, let rule): "rule-\(rule?.recordID ?? vehicle.recordID)"
-        case .csvImport: "csv"
-        case .binder: "binder"
+        case .csvImport(let vehicle): "csv-\(vehicle.recordID)"
+        case .binder(let vehicle): "binder-\(vehicle.recordID)"
         case .restore: "restore"
         }
     }
@@ -35,9 +40,15 @@ enum ActiveSheet: Identifiable {
 
 struct AppNotice: Equatable {
     let title, message: String
+    let diagnosticCode: String?
 
-    init(title: LocalizedStringResource, message: String) {
-        (self.title, self.message) = (String(localized: title), message)
+    init(title: LocalizedStringResource, message: String, diagnosticCode: String? = nil) {
+        (self.title, self.message, self.diagnosticCode) = (String(localized: title), message, diagnosticCode)
+    }
+
+    var alertBody: String {
+        guard let diagnosticCode else { return message }
+        return "\(message)\n\n\(String(localized: "Diagnostic code: \(diagnosticCode)"))"
     }
 }
 
@@ -71,14 +82,6 @@ struct PendingFuelSave {
 
 /// `failed(nil)` means `AppViewModel.notice` already explains the problem.
 enum FuelSaveOutcome { case saved, needsConfirmation, failed(String?) }
-
-struct CSVImportSummary {
-    var importedCount = 0
-    var duplicateCount = 0
-    var unresolvedReceiptCount = 0
-    var rowErrors: [CSVParseError] = []
-    var failure: String?
-}
 
 struct ExportRequest<Document> { let document: Document; let filename: String }
 

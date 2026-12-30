@@ -9,6 +9,7 @@ struct SettingsTrustView: View {
 
     @Environment(AppViewModel.self) private var model
     @State private var pendingUnitChange: PendingUnitChange?
+    @State private var isConfirmingEnableSync = false
 
     var body: some View {
         NavigationStack {
@@ -21,12 +22,15 @@ struct SettingsTrustView: View {
                     soonSection
                     syncSection
                     trustSection
+                    portabilitySection
+                    openSourceSupportSection
+                    ratingSection
                     moreAppsSection
-                    linksSection
                 }
             }
             .formStyle(.grouped)
             .navigationTitle("Settings & Trust")
+            .inlineNavigationTitle()
         }
         .confirmationDialog(
             "Change units without converting?", isPresented: Binding(
@@ -40,6 +44,21 @@ struct SettingsTrustView: View {
             Text("""
                 Saved numbers stay the same and are not converted. For example, 100 \(old.distanceUnit.symbol) would read as \
                 100 \(change.preset.distanceUnit.symbol), and \(old.quantityUnit.symbol) as \(change.preset.quantityUnit.symbol).
+                """)
+        }
+        .confirmationDialog(
+            "Turn on Private iCloud Sync?",
+            isPresented: $isConfirmingEnableSync,
+            titleVisibility: .visible
+        ) {
+            Button("Turn On Private Sync") {
+                Task { await model.setICloudSync(true) }
+            }
+            Button("Keep Local Only", role: .cancel) {}
+        } message: {
+            Text("""
+                Text records (vehicles, fill-ups, charges, services, and reminders) sync to your private Apple iCloud \
+                storage, which Nil Nag cannot access. Receipt photos stay on this device and do not sync.
                 """)
         }
     }
@@ -72,9 +91,11 @@ struct SettingsTrustView: View {
             .longListPickerStyle()
         } header: {
             Text("Units")
+                .foregroundStyle(GarageTheme.muted)
         } footer: {
             if let vehicle = model.activeVehicle, model.hasReadings(vehicle.recordID) {
                 Text("\(vehicle.name) already has readings. Changing its units does not convert them.")
+                    .foregroundStyle(GarageTheme.muted)
             }
         }
     }
@@ -104,8 +125,10 @@ struct SettingsTrustView: View {
             ))
         } header: {
             Text("Show Maintenance as “Soon”")
+                .foregroundStyle(GarageTheme.muted)
         } footer: {
             Text("Date reminders are sent by this device. Glovebook never asks for your location. Distance updates when you log an entry.")
+                .foregroundStyle(GarageTheme.muted)
         }
     }
 
@@ -119,37 +142,49 @@ struct SettingsTrustView: View {
         .accessibilityValue(amount)
     }
 
-    // MARK: Sync and trust
+    // MARK: 1. Data storage & sync status
 
     private var syncSection: some View {
         Section {
             Toggle(isOn: Binding(
-                get: { model.iCloudSyncEnabled }, set: { enabled in Task { await model.setICloudSync(enabled) } }
+                get: { model.iCloudSyncEnabled },
+                set: { enabled in
+                    if enabled && !model.iCloudSyncEnabled {
+                        isConfirmingEnableSync = true
+                    } else if !enabled && model.iCloudSyncEnabled {
+                        Task { await model.setICloudSync(false) }
+                    }
+                }
             )) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Private Sync")
                     SolidPill(
                         text: model.iCloudSyncEnabled ? String(localized: "On")
                             : model.isICloudBuildEnabled ? String(localized: "Off") : String(localized: "Not in this build"),
-                        fill: model.iCloudSyncEnabled ? GarageTheme.pineButton : GarageTheme.navyButton
+                        fill: model.iCloudSyncEnabled ? GarageTheme.jadeButton : GarageTheme.ironButton
                     )
                 }
             }
             .disabled(!model.isICloudBuildEnabled || model.isBusy)
         } footer: {
-            if model.isICloudBuildEnabled {
-                Text("Optional, and off by default. Data stays in your private cloud storage — Nil Nag has zero server access.")
-            } else {
-                Text("""
-                    Default open-source builds leave sync out, so all data stays on this device. With sync, data stays in \
-                    your private cloud storage — Nil Nag has zero server access.
-                    """)
+            Group {
+                if model.isICloudBuildEnabled {
+                    Text("Optional, and off by default. Text records stay in your private cloud storage — Nil Nag has zero server access. Receipt photos stay on this device.")
+                } else {
+                    Text("""
+                        Default open-source builds leave sync out, so all data stays on this device. With sync, text records \
+                        stay in your private cloud storage — Nil Nag has zero server access — and receipt photos stay on this device.
+                        """)
+                }
             }
+            .foregroundStyle(GarageTheme.muted)
         }
     }
 
+    // MARK: 2. Privacy summary (Data Not Collected)
+
     private var trustSection: some View {
-        Section("Privacy & Trust") {
+        Section {
             Text("No Ads. No GPS. Open Source.")
                 .font(.title3.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -159,6 +194,9 @@ struct SettingsTrustView: View {
             trustRow("No developer servers", detail: "No account needed", icon: "server.rack")
             trustRow("GNU AGPL-3.0 Source", detail: "Read and build the code", icon: "chevron.left.forwardslash.chevron.right")
             trustRow("CC BY-NC-ND 4.0 Brand Art", detail: "Icon and screenshots", icon: "paintpalette.fill")
+        } header: {
+            Text("Privacy & Trust")
+                .foregroundStyle(GarageTheme.muted)
         }
     }
 
@@ -169,14 +207,89 @@ struct SettingsTrustView: View {
                 Text(detail).font(.caption).foregroundStyle(GarageTheme.muted)
             }
         } icon: {
-            Image(systemName: icon).foregroundStyle(GarageTheme.pine)
+            Image(systemName: icon).foregroundStyle(GarageTheme.jade)
         }
         .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
         .accessibilityElement(children: .combine)
     }
 
+    // MARK: 3. Open source & support
+
+    private var openSourceSupportSection: some View {
+        Section {
+            link("https://github.com/nilnag/glovebook") { Label("Source Code (GNU AGPL-3.0)", systemImage: "curlybraces") }
+            link("https://github.com/nilnag/glovebook/issues") { Label("GitHub Issues", systemImage: "exclamationmark.bubble") }
+            link("https://github.com/nilnag/glovebook/security") {
+                Label("Private Vulnerability Reporting", systemImage: "exclamationmark.shield")
+            }
+            link("https://nilnag.github.io/glovebook/support.html") { Label("Support & FAQ", systemImage: "questionmark.circle") }
+            link("https://nilnag.github.io/glovebook/privacy.html") { Label("Privacy Policy", systemImage: "hand.raised") }
+            link("mailto:nilnag@stevenhay.com") { Label("nilnag@stevenhay.com", systemImage: "envelope") }
+        } header: {
+            Text("Open Source & Support")
+                .foregroundStyle(GarageTheme.muted)
+        }
+    }
+
+    // MARK: 4. Data export & portability
+
+    private var portabilitySection: some View {
+        Section {
+            if let vehicle = model.activeVehicle {
+                Button {
+                    model.activeSheet = .csvImport(vehicle)
+                } label: {
+                    Label("Import CSV for \(vehicle.name)", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .disabled(model.isBusy)
+
+                Button {
+                    Task { await model.exportCSV() }
+                } label: {
+                    Label("Export CSV for \(vehicle.name)", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .disabled(model.activeFuel.isEmpty || model.isBusy)
+            }
+
+            Button {
+                Task { await model.exportBackup() }
+            } label: {
+                Label("Save Backup (.glovebookbackup)", systemImage: "externaldrive.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .disabled(model.isBusy)
+
+            Button {
+                model.isPickingBackup = true
+            } label: {
+                Label("Restore Backup", systemImage: "arrow.uturn.backward.circle")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .disabled(model.isBusy)
+        } header: {
+            Text("Data Export & Portability")
+                .foregroundStyle(GarageTheme.muted)
+        } footer: {
+            Text("Open RFC-4180 CSV import and export for fill-ups and charges, plus SHA-256 verified .glovebookbackup archives containing every vehicle, entry, reminder, and local receipt photo with no account or paywall.")
+                .foregroundStyle(GarageTheme.muted)
+        }
+    }
+
+    // MARK: 5. Quiet rating row
+
+    private var ratingSection: some View {
+        Section {
+            // The App Store gives the app its ID at first submission. Until then this opens the store itself.
+            link("https://apps.apple.com") { Label("Rate on the App Store", systemImage: "star") }
+        }
+    }
+
+    // MARK: 6. Quiet studio shelf
+
     private var moreAppsSection: some View {
-        Section("More Apps by Nil Nag") {
+        Section {
             link("https://nilnag.github.io/shrinkroll/") {
                 Label {
                     VStack(alignment: .leading, spacing: 1) {
@@ -185,17 +298,17 @@ struct SettingsTrustView: View {
                     }
                 } icon: { Image(systemName: "film.stack") }
             }
-        }
-    }
-
-    private var linksSection: some View {
-        Section("Help") {
-            link("https://nilnag.github.io/glovebook/support.html") { Label("Support", systemImage: "questionmark.circle") }
-            link("https://nilnag.github.io/glovebook/privacy.html") { Label("Privacy Policy", systemImage: "hand.raised") }
-            link("https://github.com/nilnag/glovebook") { Label("Source Code", systemImage: "curlybraces") }
-            link("mailto:nilnag@stevenhay.com") { Label("nilnag@stevenhay.com", systemImage: "envelope") }
-            // The App Store gives the app its ID at first submission. Until then this opens the store itself.
-            link("https://apps.apple.com") { Label("Rate on the App Store", systemImage: "star") }
+            link("https://nilnag.github.io/") {
+                Label {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Nil Nag Studio").font(.subheadline.weight(.semibold))
+                        Text("Honest apps. $0.99. Open source.").font(.caption).foregroundStyle(GarageTheme.muted)
+                    }
+                } icon: { Image(systemName: "seal") }
+            }
+        } header: {
+            Text("More Apps by Nil Nag")
+                .foregroundStyle(GarageTheme.muted)
         }
     }
 
@@ -217,18 +330,23 @@ struct RestorePreviewSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Backup Contents") {
+                Section {
                     LabeledContent("Saved", value: preview.exportedAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Vehicles", value: "\(preview.vehicleCount)")
-                    LabeledContent("Fill-ups and charges", value: "\(preview.fuelEntryCount)")
-                    LabeledContent("Services", value: "\(preview.serviceEntryCount)")
-                    LabeledContent("Reminders", value: "\(preview.maintenanceRuleCount)")
-                    LabeledContent("Receipts", value: "\(preview.receiptCount)")
+                    LabeledContent("Vehicles") { Text("\(preview.vehicleCount)").monospacedDigit() }
+                    LabeledContent("Fill-ups and charges") { Text("\(preview.fuelEntryCount)").monospacedDigit() }
+                    LabeledContent("Services") { Text("\(preview.serviceEntryCount)").monospacedDigit() }
+                    LabeledContent("Reminders") { Text("\(preview.maintenanceRuleCount)").monospacedDigit() }
+                    LabeledContent("Receipts") { Text("\(preview.receiptCount)").monospacedDigit() }
+                } header: {
+                    Text("Backup Contents")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 Section {
-                    Button("Merge with My Log") { restore(.mergeByRecordID) }.buttonStyle(FilledButtonStyle())
+                    Button("Merge with My Log") { restore(.mergeByRecordID) }
+                        .buttonStyle(FilledButtonStyle(fill: GarageTheme.jadeButton))
                 } footer: {
                     Text("Keeps everything on this device and adds the backup. If a record is in both, the newer one stays.")
+                        .foregroundStyle(GarageTheme.muted)
                 }
                 Section {
                     Button("Replace My Log") { isConfirmingReplace = true }
@@ -239,6 +357,7 @@ struct RestorePreviewSheet: View {
                             ? "Private Sync is on. This deletes everything on this device and on every device that syncs with it, then loads the backup."
                             : "Deletes everything on this device first, then loads the backup."
                     )
+                    .foregroundStyle(GarageTheme.muted)
                 }
             }
             .disabled(model.isBusy)

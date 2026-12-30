@@ -91,6 +91,47 @@ public struct ExportBackupResult: Sendable, Equatable {
     public let missingReceiptCount: Int
 }
 
+/// Pre-commit staged CSV preview produced without mutating `SwiftData`.
+public struct StagedCSVImport: Sendable, Equatable {
+    public let vehicleID: UUID
+    public let vehicleName: String
+    public let sourceFilename: String
+    public let rawText: String
+    public let preset: CSVImportPreset
+    public let priceMode: CSVPriceColumnMode
+    public let validRows: [CSVFuelRow]
+    public let duplicateCount: Int
+    public let unresolvedReceiptCount: Int
+    public let dateSamples: [CSVDateSample]
+    public let rowErrors: [CSVParseError]
+
+    public init(
+        vehicleID: UUID,
+        vehicleName: String,
+        sourceFilename: String,
+        rawText: String,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode,
+        validRows: [CSVFuelRow],
+        duplicateCount: Int,
+        unresolvedReceiptCount: Int,
+        dateSamples: [CSVDateSample],
+        rowErrors: [CSVParseError]
+    ) {
+        self.vehicleID = vehicleID
+        self.vehicleName = vehicleName
+        self.sourceFilename = sourceFilename
+        self.rawText = rawText
+        self.preset = preset
+        self.priceMode = priceMode
+        self.validRows = validRows
+        self.duplicateCount = duplicateCount
+        self.unresolvedReceiptCount = unresolvedReceiptCount
+        self.dateSamples = dateSamples
+        self.rowErrors = rowErrors
+    }
+}
+
 public struct CSVImportPersistenceResult: Sendable, Equatable {
     public let importedCount: Int
     /// Photos that the rows name but this device does not have yet. The entries keep the names.

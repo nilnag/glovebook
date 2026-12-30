@@ -1,49 +1,64 @@
 import Foundation
 import GlovebookCore
 
-/// Decides which rows of a CSV file are new. It compares every field, so two purchases at one stop both import, but
-/// the same row twice does not.
-struct CSVImportPlan: Sendable {
+/// Decides which rows of a CSV file are new and surfaces sample parsed dates before any `SwiftData` mutation.
+struct CSVImportPlan: Sendable, Equatable {
     let rows: [CSVFuelRow]
     let duplicateCount: Int
+    let dateSamples: [CSVDateSample]
     let rowErrors: [CSVParseError]
 
     /// A date without a time means that day where the user is, so it is read in the device's time zone.
     init(
-        text: String, preset: CSVImportPreset, priceMode: CSVPriceColumnMode, existing: [FuelEntrySnapshot],
-        timeZone: TimeZone = .current
+        text: String,
+        preset: CSVImportPreset,
+        priceMode: CSVPriceColumnMode,
+        existing: [FuelEntrySnapshot],
+        timeZone: TimeZone = .current,
+        maxDateSamples: Int = 5
     ) throws {
-        let parsed = try CSVEngine.importFuelCSV(
-            text, preset: preset, priceColumnMode: priceMode, defaultTimeZone: timeZone
+        let staged = try CSVStagingEvaluation(
+            text: text,
+            preset: preset,
+            priceMode: priceMode,
+            existing: existing,
+            timeZone: timeZone,
+            maxDateSamples: maxDateSamples
         )
-        var known = Set(existing.map(Key.init))
-        rows = parsed.rows.filter { known.insert(Key($0)).inserted }
-        duplicateCount = parsed.rows.count - rows.count
-        rowErrors = parsed.rowErrors
+        rows = staged.validRows
+        duplicateCount = staged.duplicateCount
+        dateSamples = staged.dateSamples
+        rowErrors = staged.rowErrors
     }
 
-    private struct Key: Hashable {
-        /// The exact instant. Rounding would merge two entries made within one second.
-        let time: Double
-        let odometer, quantity: Double
-        let cost: Decimal
-        let isFull, missedPrevious: Bool
-        let notes: String
-        /// Lowercased, because the store treats `a.jpg` and `A.jpg` as one photo.
-        let receipt: String?
-
-        init(_ entry: FuelEntrySnapshot) {
-            (time, odometer, quantity) = (entry.date.timeIntervalSinceReferenceDate, entry.odometer, entry.quantity)
-            (cost, isFull, missedPrevious) = (entry.totalCost, entry.isFull, entry.missedPrevious)
-            (notes, receipt) = (Self.trimmed(entry.notes), entry.receiptFilename?.lowercased())
+    /// Pure state-transition helper updating `(loadedSource, staged, failure)` atomically across CSV stage outcomes,
+    /// clearing `loadedSource` whenever a failed file read produces `rawText == nil`.
+    static func transition(
+        loadedSource: LoadedCSVSource?,
+        staged: StagedCSVImport?,
+        failure: CSVStageFailure?,
+        outcome: CSVStageOutcome
+    ) -> (loadedSource: LoadedCSVSource?, staged: StagedCSVImport?, failure: CSVStageFailure?) {
+        switch outcome {
+        case .cancelled:
+            return (loadedSource, staged, failure)
+        case .staged(let plan):
+            return (
+                LoadedCSVSource.resolve(previous: loadedSource, rawText: plan.rawText, filename: plan.sourceFilename),
+                plan,
+                nil
+            )
+        case .failed(let rawText, let filename, let message, let diagnosticCode):
+            return (
+                LoadedCSVSource.resolve(previous: loadedSource, rawText: rawText, filename: filename),
+                nil,
+                CSVStageFailure(message: message, diagnosticCode: diagnosticCode)
+            )
         }
-
-        init(_ row: CSVFuelRow) {
-            (time, odometer, quantity) = (row.date.timeIntervalSinceReferenceDate, row.odometer, row.quantity)
-            (cost, isFull, missedPrevious) = (row.totalCost, row.isFull, row.missedPrevious)
-            (notes, receipt) = (Self.trimmed(row.notes), row.receiptFilename?.lowercased())
-        }
-
-        private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
+}
+
+struct CSVStageFailure: Sendable, Equatable {
+    let message: String
+    let diagnosticCode: String
 }

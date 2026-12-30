@@ -29,7 +29,7 @@
   <div class="wrap">
     <header class="site-header">
       <a class="brand" href="index.html">
-        <img src="icon.png" width="30" height="30" alt="">
+        <img src="icon.png" width="32" height="32" alt="">
         <span>Glovebook</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -43,23 +43,23 @@
 
     <main id="main">
       <h1>Privacy Policy</h1>
-      <p class="lead">Effective December 29, 2026. The short version: Glovebook collects no personal data (App Store label: <strong>Data Not Collected</strong>). Nil Nag never receives your vehicle records or receipt photos.</p>
+      <p class="lead">Effective December 30, 2026. The short version: Glovebook collects no personal data (App Store label: <strong>Data Not Collected</strong>). Nil Nag never receives your vehicle records or receipt photos.</p>
 
       <h2>What stays on your device</h2>
       <ul class="clean-list">
         <li><strong>No collection:</strong> Glovebook has no accounts, ads, analytics, crash-reporting SDKs, or developer servers.</li>
         <li><strong>No location:</strong> Glovebook never asks for GPS or location permission. Distance reminders update only when you log an entry or an odometer reading.</li>
-        <li><strong>Your records:</strong> Vehicles, fill-ups, charges, services, reminders, and receipt photos are stored on your device. If you back up your device with Apple's own backup service, that backup may include them.</li>
-        <li><strong>Photos you choose:</strong> You add receipt photos through Apple's photo picker, so Glovebook sees only the photos you pick.</li>
+        <li><strong>Your records:</strong> Vehicles, fill-ups, charges, services, reminders, and receipt photos are stored on your iPhone or iPad. If you back up your device with Apple's own backup service, that backup may include them.</li>
+        <li><strong>Photos you choose (zero camera permission in v1.0):</strong> You add receipt photos through Apple's system photo picker, so Glovebook sees only the single photo you pick and requests neither full photo-library access nor camera permission in v1.0.</li>
         <li><strong>Notifications:</strong> Glovebook asks for notification permission only if you turn on <strong>Date reminders</strong>. Your device schedules them itself.</li>
       </ul>
 
       <h2>Optional Private Sync</h2>
-      <p>Private Sync is <strong>off by default</strong>. If you turn it on, your records are stored in your own private Apple iCloud container. Nil Nag has no access to it. Apple handles that data under <a href="https://www.apple.com/legal/privacy/">Apple's Privacy Policy</a>.</p>
+      <p>Private Sync is <strong>off by default</strong>. Before enabling it, Glovebook asks for explicit confirmation. If you turn it on, your text records are stored in your own private Apple iCloud container. Nil Nag has no access to it. Apple handles that data under <a href="https://www.apple.com/legal/privacy/">Apple's Privacy Policy</a>.</p>
       <ul class="clean-list">
-        <li>Sync covers records only. <strong>Receipt photos do not sync.</strong></li>
+        <li>Sync covers text records only. <strong>Receipt photos stay on the device that added them and do not sync.</strong></li>
         <li>Records can include a VIN or license plate if you saved one.</li>
-        <li>Sync is for iPhone and iPad. The Mac app and default open-source builds (built without <code>--enable-icloud</code>) leave it out.</li>
+        <li>Sync is available on iPhone and iPad (iOS 17+ and iPadOS 17+). Default open-source builds (built without <code>--enable-icloud</code>) and local macOS QA builds leave it out.</li>
       </ul>
 
       <h2>Receipt photos</h2>
@@ -70,7 +70,7 @@
       <p>You choose where to save each file and who gets it. After that, Glovebook does not control it.</p>
       <ul class="clean-list">
         <li><strong>Resale Service Binder PDF:</strong> The VIN, license plate, and receipt photos are off by default. Service costs, shop names, and notes are included, so read the preview before you share it.</li>
-        <li><strong>Backup (<code>.glovebookbackup</code>):</strong> Not encrypted. It includes your receipt photos and any VIN or license plate you saved.</li>
+        <li><strong>Backup (<code>.glovebookbackup</code>):</strong> Verified with SHA-256 checksums, and not encrypted. It includes your receipt photos and any VIN or license plate you saved.</li>
         <li><strong>CSV:</strong> Includes fill-ups or charges for one vehicle, with your notes.</li>
       </ul>
 
@@ -109,19 +109,18 @@
         </div>
 
       <h2>Deleting your data</h2>
-      <p>You can delete any entry, reminder, or vehicle in the app. Deleting a vehicle also deletes its entries, reminders, and receipt photos from Glovebook.</p>
+      <p>You can delete any entry, reminder, or vehicle in the app. Deleting a vehicle also deletes its entries, reminders, and receipt photos from Glovebook (and warns across synced devices when Private Sync is on).</p>
 
-      <h3>iPhone and iPad</h3>
-      <p>Deleting the app removes the records and receipt photos it stored on that device. If you used Private Sync, it does not remove the copy in your iCloud storage, which you can manage in your device's iCloud settings.</p>
+      <h3>iPhone and iPad (v1.0 App Store release)</h3>
+      <p>Deleting the app removes the records and receipt photos it stored on that device. If you used Private Sync, deleting the app on one device does not remove the copy in your iCloud storage, which you can delete inside the app before uninstalling or manage in your device's iCloud settings.</p>
 
-      <h3>Mac</h3>
-      <p><strong>Moving <code>Glovebook.app</code> to the Trash does not remove your records or receipt photos.</strong> The current Mac build does not use Apple's App Sandbox, so its files stay in your Library folder:</p>
+      <h3>Local macOS QA builds (source builds; Mac App Store deferred to v1.1)</h3>
+      <p><strong>If you compile and run the local <code>GlovebookMac</code> QA target from source, moving <code>Glovebook.app</code> to the Trash does not remove its local files.</strong> The local QA target does not yet use Apple's App Sandbox, so its files sit in your Library folder:</p>
       <ul class="clean-list">
         <li><strong>Records:</strong> <code>~/Library/Application Support/Glovebook.store</code>, and files beside it whose names start with <code>Glovebook.store</code></li>
         <li><strong>Receipt photos:</strong> <code>~/Library/Application Support/Glovebook/receipts/</code></li>
       </ul>
-      <p>To clear them, first delete each vehicle in Glovebook. Then quit the app and move it to the Trash. If you also want to remove the files that remain, choose <strong>Go &gt; Go to Folder</strong> in Finder, open <code>~/Library/Application Support/</code>, and delete the items listed above. A small settings file may also remain in <code>~/Library/Preferences/</code>.</p>
-      <p>We cannot promise that these steps erase every trace. For example, Time Machine or other backups may still hold copies.</p>
+      <p>To clear them, delete each vehicle in Glovebook, quit the app, move it to the Trash, and remove the items above from <code>~/Library/Application Support/</code> (plus any preference file in <code>~/Library/Preferences/</code>). Time Machine or external backups may still hold copies.</p>
 
       <h3>Files and backups on any device</h3>
       <p>Deleting the app does not remove PDFs, CSV files, or <code>.glovebookbackup</code> files you exported, or device backups. Delete those yourself where you saved them.</p>
@@ -134,7 +133,7 @@
     </main>
 
     <footer class="site-footer">
-      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <p>Nil Nag &middot; Honest apps. $0.99. Open source. &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
       <div class="footer-links">
         <a href="https://github.com/nilnag/glovebook">GitHub</a>
         <a href="press.html">Press Kit</a>

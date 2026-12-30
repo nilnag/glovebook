@@ -563,6 +563,53 @@ final class GlovebookPersistenceTests: XCTestCase {
         XCTAssertNoThrow(try BackupPackageCodec.decode(files: report.package.files))
     }
 
+    func testStagedCSVImportMutatesNothingOnCancelAndPersistsOnlyOnCommit() async throws {
+        let store = try makeStore("staged-csv")
+        let existingEntry = fuel(
+            odometer: 10_000, date: Date(timeIntervalSince1970: 1_768_003_200), notes: "seed", receipt: "kept.jpg"
+        )
+        _ = try await store.actor.restoreBackup(
+            incoming: payload(fuel: [existingEntry], blobs: ["kept.jpg": try cleanPhoto()]),
+            strategy: .replaceAll
+        )
+        let before = try await store.actor.loadSnapshot()
+
+        let file = root.appendingPathComponent("staged.csv")
+        let csv = """
+        date,odometer,quantity,total_cost,notes,receipt_filename
+        2026-01-10T00:00:00Z,10000,10,35,seed,kept.jpg
+        03/04/2026,10320,9.5,33.25,march fill,future.jpg
+
+        2026-03-20,10640,10.2,35.70,second fill,KEPT.jpg
+        2026-03-25,bad_odo,10,35,broken,
+        """
+        try Data(csv.utf8).write(to: file)
+
+        let staged = try await store.actor.stageCSVImport(
+            at: file, intoVehicleID: vehicleID, preset: .generic, priceMode: .requireExplicit, timeZone: .gmt
+        )
+        XCTAssertEqual(staged.vehicleName, "Wagon")
+        XCTAssertEqual(staged.sourceFilename, "staged.csv")
+        XCTAssertEqual(staged.validRows.count, 2)
+        XCTAssertEqual(staged.duplicateCount, 1)
+        XCTAssertEqual(staged.unresolvedReceiptCount, 1)
+        XCTAssertEqual(staged.rowErrors.map(\.line), [6])
+        XCTAssertEqual(staged.dateSamples.map(\.rawText), ["03/04/2026", "2026-03-20"])
+        XCTAssertEqual(staged.dateSamples.map(\.isAmbiguousSlashDate), [true, false])
+
+        // Simulating user tapping Cancel: zero writes occurred in SwiftData or on disk during staging.
+        let afterCancel = try await store.actor.loadSnapshot()
+        XCTAssertEqual(afterCancel, before)
+        XCTAssertEqual(try store.files(), ["kept.jpg"])
+
+        // Confirming `Import Valid Rows` commits the staged rows atomically.
+        let saved = try await store.actor.commitCSVImport(staged)
+        XCTAssertEqual(saved, CSVImportPersistenceResult(importedCount: 2, unresolvedReceiptCount: 1))
+        let afterCommit = try await store.actor.loadSnapshot()
+        XCTAssertEqual(afterCommit.fuelEntries.map(\.odometer), [10_000, 10_320, 10_640])
+        XCTAssertEqual(afterCommit.fuelEntries.map(\.receiptFilename), ["kept.jpg", "future.jpg", "kept.jpg"])
+    }
+
     func testExportedCSVReadsBackOnTheSameInstants() async throws {
         let store = try makeStore()
         // Midnight UTC is the evening before in New York.
@@ -606,6 +653,33 @@ final class GlovebookPersistenceTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testStagingValidFileAFollowedByOversizedFileBClearsLoadedCSVSource() async throws {
+        let store = try makeStore()
+        try await store.actor.saveVehicle(vehicle())
+        let fileA = root.appendingPathComponent("car-a.csv")
+        let fileB = root.appendingPathComponent("car-b.csv")
+        try Data("date,odometer,quantity,total_cost\n2026-01-15,10300,9.5,33.25\n".utf8).write(to: fileA)
+        try Data().write(to: fileB)
+        let handle = try FileHandle(forWritingTo: fileB)
+        try handle.truncate(atOffset: UInt64(16 * 1024 * 1024 + 1))
+        try handle.close()
+
+        let stagedA = try await store.actor.stageCSVImport(
+            at: fileA, intoVehicleID: vehicleID, preset: .generic, priceMode: .requireExplicit
+        )
+        var loaded = LoadedCSVSource.resolve(previous: nil, rawText: stagedA.rawText, filename: stagedA.sourceFilename)
+        XCTAssertEqual(loaded?.filename, "car-a.csv")
+
+        var readBText: String?
+        do {
+            readBText = try await store.actor.readCSVText(at: fileB)
+            XCTFail("Expected oversized file B to fail readCSVText")
+        } catch {
+            loaded = LoadedCSVSource.resolve(previous: loaded, rawText: readBText, filename: fileB.lastPathComponent)
+        }
+        XCTAssertNil(loaded, "Oversized file B must clear loaded CSV state so file A's rows are never labeled car-b.csv")
     }
 }
 
