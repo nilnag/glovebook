@@ -145,7 +145,7 @@ struct FuelEntrySheet: View {
             createdAt: entry?.createdAt ?? Date(), updatedAt: Date()
         )
         Task {
-            switch await model.submitFuel(snapshot, receipt: receipt) {
+            switch await model.submitFuel(snapshot, expectedBaseUpdatedAt: entry?.updatedAt, receipt: receipt) {
             case .saved: dismiss()
             case .needsConfirmation: break
             case .failed(let message): problem = message
@@ -261,7 +261,9 @@ struct ServiceEntrySheet: View {
             receiptExplicitlyRemoved: receipt.isExplicitlyRemoved(before: entry?.receiptExplicitlyRemoved ?? false),
             createdAt: entry?.createdAt ?? Date(), updatedAt: Date()
         )
-        Task { if await model.saveService(snapshot, receipt: receipt) { dismiss() } }
+        Task {
+            if await model.saveService(snapshot, expectedBaseUpdatedAt: entry?.updatedAt, receipt: receipt) { dismiss() }
+        }
     }
 
     private func delete() {

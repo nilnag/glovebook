@@ -9,25 +9,32 @@ import SwiftData
 /// updates every copy. Copies are never deleted one at a time: two devices could each delete a different one,
 /// and the record would be lost.
 ///
-/// This spells out what `@ModelActor` generates, because the macro cannot set up `receiptsDirectory`.
+/// This spells out what `@ModelActor` generates, because the macro cannot set up the receipt folders.
 public actor DataTransferActor: ModelActor {
     public nonisolated let modelContainer: ModelContainer
     public nonisolated let modelExecutor: any ModelExecutor
-    let receiptsDirectory: URL
-    /// Receipts written by this actor. A temporary store may only clean up these.
-    private var ownReceipts: Set<String> = []
-    /// Lowercased names of files that were here before a temporary store opened. It must never delete them.
-    private let preexistingFiles: Set<String>
+    /// The only folder this store ever changes. A temporary store gets a private one, deleted when it closes.
+    nonisolated let writableReceipts: URL
+    /// The folder a temporary store was opened with. It may belong to a real log, so it is only ever read.
+    private let readOnlyReceipts: URL?
+    /// Lowercased names this store has written or deleted. It no longer looks for them in `readOnlyReceipts`.
+    private var changedReceipts: Set<String> = []
 
     public init(modelContainer: ModelContainer, receiptsDirectory: URL) {
         let context = ModelContext(modelContainer)
         context.autosaveEnabled = false // Every change is saved, or undone, as one step.
         self.modelContainer = modelContainer
         modelExecutor = DefaultSerialModelExecutor(modelContext: context)
-        self.receiptsDirectory = receiptsDirectory
         let isTemporary = modelContainer.configurations.contains(where: \.isStoredInMemoryOnly)
-        let files = isTemporary ? try? FileManager.default.contentsOfDirectory(atPath: receiptsDirectory.path) : nil
-        preexistingFiles = Set((files ?? []).map { $0.lowercased() })
+        readOnlyReceipts = isTemporary ? receiptsDirectory : nil
+        writableReceipts = isTemporary
+            ? FileManager.default.temporaryDirectory
+                .appendingPathComponent("glovebook-inmem-\(UUID().uuidString)", isDirectory: true)
+            : receiptsDirectory
+    }
+
+    deinit {
+        if readOnlyReceipts != nil { try? FileManager.default.removeItem(at: writableReceipts) }
     }
 
     // MARK: Reading
@@ -42,50 +49,55 @@ public actor DataTransferActor: ModelActor {
     }
 
     public func loadReceiptImageData(filename: String) throws -> Data {
-        try ReceiptFileStore.loadReceipt(filename: filename, in: receiptsDirectory)
+        var folder = writableReceipts
+        if let readOnlyReceipts, !changedReceipts.contains(filename.lowercased()) { folder = readOnlyReceipts }
+        return try ReceiptFileStore.loadReceipt(filename: filename, in: folder)
     }
 
     // MARK: Saving
 
-    public func saveVehicle(_ vehicle: VehicleSnapshot) throws {
+    // Every edit passes `expectedBaseUpdatedAt`, the `updatedAt` of the version it started from. If the saved record
+    // is no longer that version, the save throws `staleRecord` and changes nothing. A new record passes nil.
+
+    public func saveVehicle(_ vehicle: VehicleSnapshot, expectedBaseUpdatedAt: Date? = nil) throws {
         try validate(BackupPayload(vehicles: [vehicle]))
-        try modelContext.rejectStale([vehicle], as: VehicleRecord.self)
-        try modelContext.commit { try modelContext.upsert([vehicle], as: VehicleRecord.self) }
+        let edit = try modelContext.checkVersion(of: vehicle, as: VehicleRecord.self, expected: expectedBaseUpdatedAt).edit
+        try modelContext.commit { try modelContext.upsert([edit], as: VehicleRecord.self) }
     }
 
-    public func saveMaintenanceRule(_ rule: MaintenanceRuleSnapshot) throws {
+    public func saveMaintenanceRule(_ rule: MaintenanceRuleSnapshot, expectedBaseUpdatedAt: Date? = nil) throws {
         try validate(BackupPayload(vehicles: [vehicle(rule.vehicleID)], maintenanceRules: [rule]))
-        try modelContext.rejectStale([rule], as: MaintenanceRuleRecord.self)
-        try modelContext.commit { try modelContext.upsertOwned([rule], as: MaintenanceRuleRecord.self) }
+        let edit = try modelContext.checkVersion(
+            of: rule, as: MaintenanceRuleRecord.self, expected: expectedBaseUpdatedAt
+        ).edit
+        try modelContext.commit { try modelContext.upsertOwned([edit], as: MaintenanceRuleRecord.self) }
     }
 
+    /// Saves the entry and, in the same step, the approval of a lower reading right after it.
+    /// Only the approval changes on that next entry. If it changed or moved since the user saw it, nothing is saved.
     /// Returns the name of the entry's receipt, if it has one.
     @discardableResult
     public func saveFuelEntry(
-        _ entry: FuelEntrySnapshot, newReceiptRawData: Data? = nil, removeReceipt: Bool = false
+        _ entry: FuelEntrySnapshot, expectedBaseUpdatedAt: Date? = nil, approveFollowing: RollbackApprovalTarget? = nil,
+        newReceiptRawData: Data? = nil, removeReceipt: Bool = false
     ) throws -> String? {
-        try saveFuelEntries([entry], primaryNewReceiptRawData: newReceiptRawData, primaryRemoveReceipt: removeReceipt)
-    }
-
-    /// Saves every entry or none, such as an edit together with the next entry whose rollback it approves.
-    /// The receipt arguments apply to the first entry. Returns the name of that entry's receipt, if it has one.
-    @discardableResult
-    public func saveFuelEntries(
-        _ entries: [FuelEntrySnapshot], primaryNewReceiptRawData: Data? = nil, primaryRemoveReceipt: Bool = false
-    ) throws -> String? {
-        try saveEntries(
-            entries, as: FuelEntryRecord.self, photo: primaryNewReceiptRawData, removeReceipt: primaryRemoveReceipt
-        ) { BackupPayload(vehicles: $0, fuelEntries: $1) }
+        try saveEntry(
+            entry, as: FuelEntryRecord.self, expected: expectedBaseUpdatedAt, photo: newReceiptRawData,
+            removeReceipt: removeReceipt, payload: { BackupPayload(vehicles: [$0], fuelEntries: [$1]) },
+            alongside: { final in try approveFollowing.map { [try approvedNeighbor($0, after: final)] } ?? [] }
+        )
     }
 
     /// Returns the name of the entry's receipt, if it has one.
     @discardableResult
     public func saveServiceEntry(
-        _ entry: ServiceEntrySnapshot, newReceiptRawData: Data? = nil, removeReceipt: Bool = false
+        _ entry: ServiceEntrySnapshot, expectedBaseUpdatedAt: Date? = nil, newReceiptRawData: Data? = nil,
+        removeReceipt: Bool = false
     ) throws -> String? {
-        try saveEntries([entry], as: ServiceEntryRecord.self, photo: newReceiptRawData, removeReceipt: removeReceipt) {
-            BackupPayload(vehicles: $0, serviceEntries: $1)
-        }
+        try saveEntry(
+            entry, as: ServiceEntryRecord.self, expected: expectedBaseUpdatedAt, photo: newReceiptRawData,
+            removeReceipt: removeReceipt, payload: { BackupPayload(vehicles: [$0], serviceEntries: [$1]) }
+        )
     }
 
     // MARK: Deleting
@@ -128,10 +140,7 @@ extension DataTransferActor {
         }
         return BackupPayload(
             vehicles: vehicles.sorted { ($0.name, $0.recordID.uuidString) < ($1.name, $1.recordID.uuidString) },
-            fuelEntries: try owned(FuelEntryRecord.self).sorted {
-                ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString)
-                    < ($1.date, $1.odometer, $1.createdAt, $1.recordID.uuidString)
-            },
+            fuelEntries: try owned(FuelEntryRecord.self).sorted(by: FuelEntrySnapshot.isBefore),
             serviceEntries: try owned(ServiceEntryRecord.self).sorted {
                 ($0.date, $0.createdAt, $0.recordID.uuidString) < ($1.date, $1.createdAt, $1.recordID.uuidString)
             },
@@ -160,69 +169,72 @@ extension DataTransferActor {
         }
     }
 
-    private func saveEntries<Record: VehicleOwnedRecord>(
-        _ entries: [Record.Snapshot], as type: Record.Type, photo: Data?, removeReceipt: Bool,
-        payload: ([VehicleSnapshot], [Record.Snapshot]) -> BackupPayload
+    /// - Parameter alongside: Other records that this entry changes. It gets the entry as it will be saved.
+    private func saveEntry<Record: VehicleOwnedRecord>(
+        _ entry: Record.Snapshot, as type: Record.Type, expected: Date?, photo: Data?, removeReceipt: Bool,
+        payload: (VehicleSnapshot, Record.Snapshot) -> BackupPayload,
+        alongside: (Record.Snapshot) throws -> [Record.Snapshot] = { _ in [] }
     ) throws -> String? where Record.Snapshot: ReceiptSnapshot {
-        guard let primary = entries.first else { return nil }
-        let owners = try Set(entries.map(\.vehicleID)).map(vehicle)
-        // Checked before any file is written, so a refused edit changes nothing.
-        try modelContext.rejectStale(entries, as: type)
-
-        let ids = Set(entries.map(\.recordID))
-        let saved = Dictionary(
-            try modelContext.newest(type) { ids.contains($0.recordID) }.map { ($0.recordID, $0) }
-        ) { first, _ in first }
+        let owner = try vehicle(entry.vehicleID)
         let jpeg = try photo.map { try ReceiptImageProcessor.sanitizeAndCompress($0).jpegData }
         let newName = jpeg == nil ? nil : "\(UUID().uuidString).jpg"
-        var final = entries.map { entry in
+
+        // Everything is checked before any file is written, so a refused edit changes nothing.
+        let (edit, saved) = try modelContext.checkVersion(of: entry, as: type, expected: expected)
+        let final = if newName != nil || removeReceipt {
+            edit.withReceipt(newName, explicitlyRemoved: newName == nil)
+        } else {
             // Only `removeReceipt` removes a photo. An entry that arrives without one keeps the saved one.
-            let old = saved[entry.recordID]
-            return entry.withReceipt(
-                entry.receiptFilename ?? old?.receiptFilename,
-                explicitlyRemoved: entry.receiptExplicitlyRemoved || old?.receiptExplicitlyRemoved ?? false
+            edit.withReceipt(
+                edit.receiptFilename ?? saved?.receiptFilename,
+                explicitlyRemoved: edit.receiptExplicitlyRemoved || saved?.receiptExplicitlyRemoved ?? false
             )
         }
-        if newName != nil || removeReceipt {
-            final[0] = primary.withReceipt(newName, explicitlyRemoved: newName == nil)
-        }
-        try validate(payload(owners, final))
+        try validate(payload(owner, final))
+        let changes = [final] + (try alongside(final))
 
-        if let jpeg, let newName {
-            try ReceiptFileStore.saveReceipt(jpegData: jpeg, filename: newName, in: receiptsDirectory)
-            ownReceipts.insert(newName)
-        }
+        if let jpeg, let newName { try changeReceipt(newName, to: jpeg) }
         do {
-            try modelContext.commit { try modelContext.upsertOwned(final, as: type) }
+            try modelContext.commit { try modelContext.upsertOwned(changes, as: type) }
         } catch {
             if let newName { putBackReceipt(newName, nil) }
             throw error
         }
         pruneOrphanReceipts()
-        return final[0].receiptFilename
+        return final.receiptFilename
+    }
+
+    /// The saved entry right after `entry`, with only its lower reading approved.
+    private func approvedNeighbor(_ target: RollbackApprovalTarget, after entry: FuelEntrySnapshot) throws -> FuelEntrySnapshot {
+        let others = try modelContext.newest(FuelEntryRecord.self) { $0.vehicleID == entry.vehicleID }
+            .filter { $0.recordID != entry.recordID }
+        // The first of the later entries is the one right after this one.
+        guard let next = others.filter({ FuelEntrySnapshot.isBefore(entry, $0) }).min(by: FuelEntrySnapshot.isBefore),
+              next.recordID == target.recordID, next.updatedAt == target.expectedUpdatedAt, next.odometer < entry.odometer
+        else { throw DataTransferError.staleRecord(target.recordID) }
+        return next.with(rollbackApproved: true, updatedAt: next.updatedAt.nextVersion())
     }
 
     /// Nil if the photo is not on this device.
     func receiptIfPresent(_ filename: String) throws -> Data? {
         do {
-            return try ReceiptFileStore.loadReceipt(filename: filename, in: receiptsDirectory)
+            return try loadReceiptImageData(filename: filename)
         } catch ReceiptFileError.missingFile, ReceiptFileError.invalidFilename {
             return nil
         }
     }
 
-    func putBackReceipt(_ filename: String, _ data: Data?) {
+    /// The only way this store writes or deletes one photo. Nil deletes it.
+    func changeReceipt(_ filename: String, to data: Data?) throws {
         if let data {
-            try? ReceiptFileStore.saveReceipt(jpegData: data, filename: filename, in: receiptsDirectory)
+            try ReceiptFileStore.saveReceipt(jpegData: data, filename: filename, in: writableReceipts)
         } else {
-            try? ReceiptFileStore.deleteReceipt(filename: filename, in: receiptsDirectory)
+            try ReceiptFileStore.deleteReceipt(filename: filename, in: writableReceipts)
         }
+        changedReceipts.insert(filename.lowercased())
     }
 
-    /// Lets a temporary store clean up these files later, unless they were here before it opened.
-    func claimReceipts(_ names: [String]) {
-        ownReceipts.formUnion(names.filter { !preexistingFiles.contains($0.lowercased()) })
-    }
+    func putBackReceipt(_ filename: String, _ data: Data?) { try? changeReceipt(filename, to: data) }
 
     /// Every copy counts, including entries still waiting for their vehicle.
     func referencedReceipts() throws -> Set<String> {
@@ -231,16 +243,10 @@ extension DataTransferActor {
     }
 
     /// Returns how many photos were deleted. A failure only leaves files behind, and the next call tries again.
+    /// A temporary store's folder holds only its own photos, so this never reaches anyone else's.
     @discardableResult
     private func pruneOrphanReceipts() -> Int {
         guard let referenced = try? referencedReceipts() else { return 0 }
-        // A temporary store starts empty, so by its records alone every photo in the folder would look unused.
-        guard !modelContainer.configurations.contains(where: \.isStoredInMemoryOnly) else {
-            let unused = ownReceipts.subtracting(referenced)
-            unused.forEach { putBackReceipt($0, nil) }
-            ownReceipts.subtract(unused)
-            return unused.count
-        }
-        return (try? ReceiptFileStore.pruneOrphanReceipts(referencedFilenames: referenced, in: receiptsDirectory))?.count ?? 0
+        return (try? ReceiptFileStore.pruneOrphanReceipts(referencedFilenames: referenced, in: writableReceipts))?.count ?? 0
     }
 }

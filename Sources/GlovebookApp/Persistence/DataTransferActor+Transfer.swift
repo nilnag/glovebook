@@ -179,7 +179,7 @@ extension DataTransferActor {
                 let current = try receiptIfPresent(name)
                 guard current != data else { continue }
                 replaced.append((name, current))
-                try ReceiptFileStore.saveReceipt(jpegData: data, filename: name, in: receiptsDirectory)
+                try changeReceipt(name, to: data)
             }
             try modelContext.commit {
                 // Only changed records are written, so a merge does not make every record sync again.
@@ -201,7 +201,6 @@ extension DataTransferActor {
             for (name, data) in replaced { putBackReceipt(name, data) }
             throw error
         }
-        claimReceipts(replaced.map(\.name))
         return try loadSnapshot()
     }
 

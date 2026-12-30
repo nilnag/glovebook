@@ -10,6 +10,12 @@ import SwiftData
 protocol RecordSnapshot: Codable, Equatable, Sendable {
     var recordID: UUID { get }
     var updatedAt: Date { get }
+    func with(updatedAt: Date) -> Self
+}
+
+extension Date {
+    /// The time for an edit of a version saved at this time. It is always later, even if this device's clock is behind.
+    func nextVersion() -> Date { max(Date(), addingTimeInterval(0.001)) }
 }
 
 protocol VehicleOwnedSnapshot: RecordSnapshot {
@@ -282,10 +288,43 @@ extension FuelEntryRecord: VehicleOwnedRecord {}
 extension ServiceEntryRecord: VehicleOwnedRecord {}
 extension MaintenanceRuleRecord: VehicleOwnedRecord {}
 
-extension VehicleSnapshot: RecordSnapshot {}
-extension MaintenanceRuleSnapshot: VehicleOwnedSnapshot {}
+extension VehicleSnapshot: RecordSnapshot {
+    func with(updatedAt: Date) -> VehicleSnapshot {
+        VehicleSnapshot(
+            recordID: recordID, name: name, year: year, make: make, model: model, isBEV: isBEV, unitPresetRaw: unitPresetRaw,
+            specs: specs, odometerReading: odometerReading, odometerReadingDate: odometerReadingDate, updatedAt: updatedAt
+        )
+    }
+}
+
+extension MaintenanceRuleSnapshot: VehicleOwnedSnapshot {
+    func with(updatedAt: Date) -> MaintenanceRuleSnapshot {
+        MaintenanceRuleSnapshot(
+            recordID: recordID, vehicleID: vehicleID, title: title, intervalMonths: intervalMonths,
+            intervalDistance: intervalDistance, lastServiceDate: lastServiceDate,
+            lastServiceOdometer: lastServiceOdometer, updatedAt: updatedAt
+        )
+    }
+}
 
 extension FuelEntrySnapshot: ReceiptSnapshot {
+    /// The same order the calculators use: date, odometer, creation time, then ID.
+    static func isBefore(_ left: FuelEntrySnapshot, _ right: FuelEntrySnapshot) -> Bool {
+        (left.date, left.odometer, left.createdAt, left.recordID.uuidString)
+            < (right.date, right.odometer, right.createdAt, right.recordID.uuidString)
+    }
+
+    func with(updatedAt: Date) -> FuelEntrySnapshot { with(rollbackApproved: rollbackApproved, updatedAt: updatedAt) }
+
+    func with(rollbackApproved: Bool, updatedAt: Date) -> FuelEntrySnapshot {
+        FuelEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
+            totalCost: totalCost, isFull: isFull, missedPrevious: missedPrevious, rollbackApproved: rollbackApproved,
+            startSoCPercent: startSoCPercent, endSoCPercent: endSoCPercent, notes: notes, receiptFilename: receiptFilename,
+            receiptExplicitlyRemoved: receiptExplicitlyRemoved, createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+
     func withReceipt(_ filename: String?, explicitlyRemoved: Bool) -> FuelEntrySnapshot {
         FuelEntrySnapshot(
             recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, quantity: quantity,
@@ -297,6 +336,15 @@ extension FuelEntrySnapshot: ReceiptSnapshot {
 }
 
 extension ServiceEntrySnapshot: ReceiptSnapshot {
+    func with(updatedAt: Date) -> ServiceEntrySnapshot {
+        ServiceEntrySnapshot(
+            recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, category: category, title: title,
+            isDIY: isDIY, shopName: shopName, partsCost: partsCost, laborCost: laborCost, totalCost: totalCost,
+            notes: notes, receiptFilename: receiptFilename, receiptExplicitlyRemoved: receiptExplicitlyRemoved,
+            createdAt: createdAt, updatedAt: updatedAt
+        )
+    }
+
     func withReceipt(_ filename: String?, explicitlyRemoved: Bool) -> ServiceEntrySnapshot {
         ServiceEntrySnapshot(
             recordID: recordID, vehicleID: vehicleID, date: date, odometer: odometer, category: category, title: title,
@@ -341,14 +389,21 @@ extension ModelContext {
         return Array(best.values)
     }
 
-    /// Throws if a newer copy is already saved, because saving writes to every copy and would undo that edit.
-    func rejectStale<Record: SnapshotRecord>(_ snapshots: [Record.Snapshot], as type: Record.Type) throws {
-        let ids = Set(snapshots.map(\.recordID))
-        let saved = try newest(type) { ids.contains($0.recordID) }
-        let times = Dictionary(saved.map { ($0.recordID, $0.updatedAt) }) { first, _ in first }
-        for snapshot in snapshots where snapshot.updatedAt < times[snapshot.recordID] ?? .distantPast {
-            throw DataTransferError.staleRecord(snapshot.recordID)
+    /// Returns the edit as it should be saved, and the saved version it replaces. Throws if saving would undo a change
+    /// the user has not seen, because saving writes to every copy.
+    /// - Parameter expected: The version the edit started from. The saved one must still be exactly that one, and only
+    ///   then is the edit given a later time. Without it, the edit must be at least as new as the saved one.
+    func checkVersion<Record: SnapshotRecord>(
+        of edit: Record.Snapshot, as type: Record.Type, expected: Date?
+    ) throws -> (edit: Record.Snapshot, saved: Record.Snapshot?) {
+        let saved = try newest(type) { $0.recordID == edit.recordID }.first
+        guard let expected else {
+            if let saved, edit.updatedAt < saved.updatedAt { throw DataTransferError.staleRecord(edit.recordID) }
+            return (edit, saved)
         }
+        // A missing record was deleted. Saving the edit would bring it back.
+        guard let saved, saved.updatedAt == expected else { throw DataTransferError.staleRecord(edit.recordID) }
+        return (edit.with(updatedAt: saved.updatedAt.nextVersion()), saved)
     }
 
     func fetchAll<Record: PersistentModel>(_ type: Record.Type) throws -> [Record] {

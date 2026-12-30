@@ -104,24 +104,11 @@ final class AppViewModel {
             || maintenanceRules.contains { $0.vehicleID == vehicleID && ($0.intervalDistance ?? $0.lastServiceOdometer) != nil }
     }
 
-    /// Latest reading from a fill-up, charge, service, or odometer check at or before `date`, in the order the
-    /// calculators and the binder use: date, odometer, creation time, then ID.
-    func latestOdometer(_ vehicleID: UUID, upTo date: Date = .distantFuture, excluding recordID: UUID? = nil) -> Double? {
-        typealias Reading = (date: Date, odometer: Double, createdAt: Date, id: String)
-        var readings: [Reading] = fuelEntries
-            .filter { $0.vehicleID == vehicleID && $0.recordID != recordID }
-            .map { ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString) }
-        for entry in serviceEntries where entry.vehicleID == vehicleID && entry.recordID != recordID {
-            if let odometer = entry.odometer {
-                readings.append((entry.date, odometer, entry.createdAt, entry.recordID.uuidString))
-            }
+    /// The binder uses the same rule. `excluding` is the fill-up or charge being edited.
+    func latestOdometer(_ vehicleID: UUID, upTo date: Date = .distantFuture, excluding fuelID: UUID? = nil) -> Double? {
+        vehicles.first { $0.recordID == vehicleID }.flatMap {
+            LatestOdometer.reading(vehicle: $0, fuel: fuelEntries, services: serviceEntries, upTo: date, excludingFuelID: fuelID)
         }
-        if let vehicle = vehicles.first(where: { $0.recordID == vehicleID }), let odometer = vehicle.odometerReading {
-            // Without a date it cannot be called newer, so it counts only when nothing else does.
-            let day = vehicle.odometerReadingDate ?? .distantPast
-            readings.append((day, odometer, day, vehicle.recordID.uuidString))
-        }
-        return readings.filter { $0.date <= date }.max { $0 < $1 }?.odometer
     }
 
     private func evaluate(_ rule: MaintenanceRuleSnapshot, for vehicle: VehicleSnapshot) -> ReminderEvaluation {
@@ -242,7 +229,16 @@ final class AppViewModel {
         _ work: @MainActor (DataTransferActor) async throws -> Void
     ) async -> Bool {
         let worked = await perform(title) { store in
-            try await work(store)
+            do {
+                try await work(store)
+            } catch DataTransferError.staleRecord(let id) {
+                // Show what is really saved before the notice asks the user to look again.
+                if let current = try? await store.loadSnapshot() {
+                    self.apply(current)
+                    self.syncReminders()
+                }
+                throw DataTransferError.staleRecord(id)
+            }
             self.apply(try await store.loadSnapshot())
         }
         if worked { toast = String(localized: done) }
@@ -251,7 +247,11 @@ final class AppViewModel {
 
     // MARK: Fuel and charging
 
-    func submitFuel(_ entry: FuelEntrySnapshot, receipt: ReceiptEdit) async -> FuelSaveOutcome {
+    // Every edit names the version that its form opened, so the store can refuse it if the record changed since.
+
+    func submitFuel(
+        _ entry: FuelEntrySnapshot, expectedBaseUpdatedAt: Date?, receipt: ReceiptEdit
+    ) async -> FuelSaveOutcome {
         guard let vehicle = vehicles.first(where: { $0.recordID == entry.vehicleID }) else {
             return .failed(String(localized: "This vehicle no longer exists."))
         }
@@ -263,8 +263,9 @@ final class AppViewModel {
         )
         if let problem = check.hardError { return .failed(problem) }
         let pending = PendingFuelSave(
-            entry: entry, receipt: receipt, message: check.messages.joined(separator: "\n\n"),
-            approveCurrentRollback: check.approveCurrentRollback, followingEntryToApprove: check.followingEntryToApprove
+            entry: entry, expectedBaseUpdatedAt: expectedBaseUpdatedAt, receipt: receipt,
+            message: check.messages.joined(separator: "\n\n"),
+            approveCurrentRollback: check.approveCurrentRollback, approveFollowing: check.approveFollowing
         )
         guard check.messages.isEmpty else {
             pendingFuel = pending
@@ -277,18 +278,14 @@ final class AppViewModel {
     /// argument, because the alert clears `pendingFuel` when it closes.
     func confirm(_ pending: PendingFuelSave) async -> Bool {
         pendingFuel = nil
-        let isNew = !fuelEntries.contains { $0.recordID == pending.entry.recordID }
-        var entries = [pending.entry.readyToSave(rollbackApproved: pending.approveCurrentRollback, receipt: pending.receipt)]
-        // Uses the copy on screen now, in case a sync changed it while the alert was open.
-        if let id = pending.followingEntryToApprove?.recordID, let following = fuelEntries.first(where: { $0.recordID == id }) {
-            entries.append(following.readyToSave(rollbackApproved: true, receipt: ReceiptEdit()))
-        }
-        let saved = await change("Entry Not Saved", done: "Entry saved") { [entries] in
-            _ = try await $0.saveFuelEntries(
-                entries, primaryNewReceiptRawData: pending.receipt.newData, primaryRemoveReceipt: pending.receipt.remove
+        let final = pending.entry.readyToSave(rollbackApproved: pending.approveCurrentRollback, receipt: pending.receipt)
+        let saved = await change("Entry Not Saved", done: "Entry saved") {
+            _ = try await $0.saveFuelEntry(
+                final, expectedBaseUpdatedAt: pending.expectedBaseUpdatedAt, approveFollowing: pending.approveFollowing,
+                newReceiptRawData: pending.receipt.newData, removeReceipt: pending.receipt.remove
             )
         }
-        if saved && isNew { scheduleReviewCheck() }
+        if saved && pending.expectedBaseUpdatedAt == nil { scheduleReviewCheck() }
         return saved
     }
 
@@ -298,12 +295,14 @@ final class AppViewModel {
 
     // MARK: Service, rules, and vehicles
 
-    func saveService(_ entry: ServiceEntrySnapshot, receipt: ReceiptEdit) async -> Bool {
-        let isNew = !serviceEntries.contains { $0.recordID == entry.recordID }
+    func saveService(_ entry: ServiceEntrySnapshot, expectedBaseUpdatedAt: Date?, receipt: ReceiptEdit) async -> Bool {
         let saved = await change("Service Not Saved", done: "Service saved") {
-            _ = try await $0.saveServiceEntry(entry, newReceiptRawData: receipt.newData, removeReceipt: receipt.remove)
+            _ = try await $0.saveServiceEntry(
+                entry, expectedBaseUpdatedAt: expectedBaseUpdatedAt, newReceiptRawData: receipt.newData,
+                removeReceipt: receipt.remove
+            )
         }
-        if saved && isNew { scheduleReviewCheck() }
+        if saved && expectedBaseUpdatedAt == nil { scheduleReviewCheck() }
         return saved
     }
 
@@ -311,16 +310,20 @@ final class AppViewModel {
         await change("Service Not Deleted", done: "Service deleted") { try await $0.deleteServiceEntry(recordID: id) }
     }
 
-    func saveRule(_ rule: MaintenanceRuleSnapshot) async -> Bool {
-        await change("Reminder Not Saved", done: "Reminder saved") { try await $0.saveMaintenanceRule(rule) }
+    func saveRule(_ rule: MaintenanceRuleSnapshot, expectedBaseUpdatedAt: Date?) async -> Bool {
+        await change("Reminder Not Saved", done: "Reminder saved") {
+            try await $0.saveMaintenanceRule(rule, expectedBaseUpdatedAt: expectedBaseUpdatedAt)
+        }
     }
 
     func deleteRule(_ id: UUID) async -> Bool {
         await change("Reminder Not Deleted", done: "Reminder deleted") { try await $0.deleteMaintenanceRule(recordID: id) }
     }
 
-    func saveVehicle(_ vehicle: VehicleSnapshot) async -> Bool {
-        let saved = await change("Vehicle Not Saved", done: "Vehicle saved") { try await $0.saveVehicle(vehicle) }
+    func saveVehicle(_ vehicle: VehicleSnapshot, expectedBaseUpdatedAt: Date?) async -> Bool {
+        let saved = await change("Vehicle Not Saved", done: "Vehicle saved") {
+            try await $0.saveVehicle(vehicle, expectedBaseUpdatedAt: expectedBaseUpdatedAt)
+        }
         if saved { activeVehicleID = vehicle.recordID }
         return saved
     }
@@ -333,7 +336,9 @@ final class AppViewModel {
     func updateOdometer(_ vehicleID: UUID, reading: Double, date: Date) async -> Bool {
         guard let vehicle = vehicles.first(where: { $0.recordID == vehicleID }) else { return false }
         return await change("Odometer Not Saved", done: "Odometer updated") {
-            try await $0.saveVehicle(vehicle.with(odometerReading: reading, on: date))
+            try await $0.saveVehicle(
+                vehicle.with(odometerReading: reading, on: date), expectedBaseUpdatedAt: vehicle.updatedAt
+            )
         }
     }
 

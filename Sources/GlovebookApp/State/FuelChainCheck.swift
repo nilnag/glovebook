@@ -8,7 +8,7 @@ import GlovebookCore
 struct FuelChainCheck: Equatable {
     var messages: [String] = []
     var approveCurrentRollback = false
-    var followingEntryToApprove: FuelEntrySnapshot?
+    var approveFollowing: RollbackApprovalTarget?
     /// A value that cannot be saved at all.
     var hardError: String?
 
@@ -16,7 +16,7 @@ struct FuelChainCheck: Equatable {
     ///   - others: This vehicle's other entries, without the saved copy of `entry`.
     ///   - latestReading: The newest reading of any kind up to the entry's date. A service visit can reveal a typo.
     init(entry: FuelEntrySnapshot, others: [FuelEntrySnapshot], latestReading: Double?, unit: DistanceUnit) {
-        let chain = (others + [entry]).sorted(by: Self.isBefore)
+        let chain = (others + [entry]).sorted(by: FuelEntrySnapshot.isBefore)
         let index = chain.firstIndex { $0.recordID == entry.recordID } ?? 0
         let before = index > 0 ? chain[index - 1] : nil
         let after = index + 1 < chain.count ? chain[index + 1] : nil
@@ -60,7 +60,7 @@ struct FuelChainCheck: Equatable {
         let day = after.date.formatted(date: .abbreviated, time: .omitted)
         let reading = Display.distance(after.odometer, unit)
         if gap < 0 && !after.rollbackApproved {
-            followingEntryToApprove = after
+            approveFollowing = RollbackApprovalTarget(recordID: after.recordID, expectedUpdatedAt: after.updatedAt)
             messages.append(String(localized: """
                 Your next entry (\(day)) has a lower reading: \(reading). Saving restarts the efficiency calculation there.
                 """))
@@ -69,12 +69,6 @@ struct FuelChainCheck: Equatable {
                 Your next entry (\(day)) is \(Display.distance(gap, unit)) higher. Check for a typing mistake.
                 """))
         }
-    }
-
-    /// The same order the calculators use: date, odometer, creation time, then ID.
-    static func isBefore(_ left: FuelEntrySnapshot, _ right: FuelEntrySnapshot) -> Bool {
-        (left.date, left.odometer, left.createdAt, left.recordID.uuidString)
-            < (right.date, right.odometer, right.createdAt, right.recordID.uuidString)
     }
 
     private static func compare(

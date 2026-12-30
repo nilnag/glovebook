@@ -88,7 +88,7 @@ enum Display {
     static func error(_ error: any Error, vehicles: [VehicleSnapshot] = []) -> String {
         if let error = error as? CSVParseError { return csvError(error) }
         if case DataTransferError.staleRecord = error {
-            return String(localized: "A newer version of this record exists. Reload and try again.")
+            return String(localized: "Something in your log changed while this form was open, so nothing was saved. Try again, or reopen the record if you were editing it.")
         }
         guard let error = error as? BackupValidationError else { return error.localizedDescription }
         switch error {

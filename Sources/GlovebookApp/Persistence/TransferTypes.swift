@@ -97,17 +97,28 @@ public struct CSVImportPersistenceResult: Sendable, Equatable {
     public let unresolvedReceiptCount: Int
 }
 
+/// The next entry, whose lower reading the user agreed to, and the version of it they saw. It holds no other values,
+/// so saving the approval can never bring back old ones.
+public struct RollbackApprovalTarget: Sendable, Equatable {
+    public let recordID: UUID
+    public let expectedUpdatedAt: Date
+
+    public init(recordID: UUID, expectedUpdatedAt: Date) {
+        (self.recordID, self.expectedUpdatedAt) = (recordID, expectedUpdatedAt)
+    }
+}
+
 public enum DataTransferError: Error, LocalizedError, Sendable, Equatable {
     case vehicleNotFound(UUID)
     case invalidRecord(BackupValidationError)
-    /// A newer version of this record is already saved.
+    /// The saved record is not the version that the edit or approval started from.
     case staleRecord(UUID)
 
     public var errorDescription: String? {
         switch self {
         case .vehicleNotFound: "This vehicle no longer exists."
         case .invalidRecord: "One of the values is out of range. Check the numbers and dates, then try again."
-        case .staleRecord: "This record was changed somewhere else while you were editing it. Open it again, then make your change."
+        case .staleRecord: "Something in your log changed while this form was open, so nothing was saved. Try again, or reopen the record if you were editing it."
         }
     }
 }

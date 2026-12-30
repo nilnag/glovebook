@@ -57,14 +57,16 @@ struct ReceiptEdit {
 /// An entry held back until the user confirms its odometer reading.
 struct PendingFuelSave {
     let entry: FuelEntrySnapshot
+    /// The version that the form opened. Nil for a new entry.
+    let expectedBaseUpdatedAt: Date?
     let receipt: ReceiptEdit
     let message: String
     /// The entry itself reads lower than the one before it.
     let approveCurrentRollback: Bool
     /// The next entry reads lower than this one, so the approval belongs on that record.
-    let followingEntryToApprove: FuelEntrySnapshot?
+    let approveFollowing: RollbackApprovalTarget?
 
-    var breaksChain: Bool { approveCurrentRollback || followingEntryToApprove != nil }
+    var breaksChain: Bool { approveCurrentRollback || approveFollowing != nil }
 }
 
 /// `failed(nil)` means `AppViewModel.notice` already explains the problem.

@@ -69,7 +69,7 @@ struct RuleEditorSheet: View {
             intervalMonths: months == 0 ? nil : months, intervalDistance: interval == 0 ? nil : interval,
             lastServiceDate: hasLastDate ? lastDate : nil, lastServiceOdometer: odometer, updatedAt: Date()
         )
-        Task { if await model.saveRule(snapshot) { dismiss() } }
+        Task { if await model.saveRule(snapshot, expectedBaseUpdatedAt: rule?.updatedAt) { dismiss() } }
     }
 
     private func delete() {
@@ -184,7 +184,7 @@ struct VehicleEditorSheet: View {
             model: clean(modelName), isBEV: preset.isBEV, unitPresetRaw: preset.rawValue, specs: specs,
             odometerReading: vehicle?.odometerReading, odometerReadingDate: vehicle?.odometerReadingDate, updatedAt: Date()
         )
-        Task { if await model.saveVehicle(snapshot) { dismiss() } }
+        Task { if await model.saveVehicle(snapshot, expectedBaseUpdatedAt: vehicle?.updatedAt) { dismiss() } }
     }
 
     private func delete() {

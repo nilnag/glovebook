@@ -174,13 +174,9 @@ final class GlovebookPersistenceTests: XCTestCase {
         try context.save()
 
         let photo = try cleanPhoto(), car = vehicle(), entry = fuel(), work = service(), reminder = rule()
-        let another = fuel(id: UUID())
         await assertThrows(DataTransferError.staleRecord(vehicleID)) { try await store.actor.saveVehicle(car) }
         await assertThrows(DataTransferError.staleRecord(entry.recordID)) {
             try await store.actor.saveFuelEntry(entry, newReceiptRawData: photo)
-        }
-        await assertThrows(DataTransferError.staleRecord(entry.recordID)) {
-            try await store.actor.saveFuelEntries([another, entry], primaryNewReceiptRawData: photo)
         }
         await assertThrows(DataTransferError.staleRecord(work.recordID)) {
             try await store.actor.saveServiceEntry(work, newReceiptRawData: photo)
@@ -204,29 +200,156 @@ final class GlovebookPersistenceTests: XCTestCase {
         XCTAssertEqual(restored.vehicles.map(\.updatedAt), [t])
     }
 
-    func testSaveFuelEntriesSavesEverythingOrNothing() async throws {
-        let store = try makeStore()
+    func testEditIsRefusedUnlessItStartedFromTheSavedVersion() async throws {
         let photo = try cleanPhoto()
-        try await store.actor.saveVehicle(vehicle())
-        let edited = fuel(odometer: 1_200), next = fuel(id: UUID(), odometer: 100, date: t + 86_400)
-        try await store.actor.saveFuelEntry(next)
+        for isDeleted in [false, true] {
+            let store = try makeStore()
+            try await store.actor.saveVehicle(vehicle())
+            try await store.actor.saveFuelEntry(fuel())
+            try await store.actor.saveServiceEntry(service())
+            try await store.actor.saveMaintenanceRule(rule())
+            // Another device changes everything while the forms are open. Its clock may be ahead.
+            let theirs = Date().addingTimeInterval(3_600)
+            let context = ModelContext(store.container)
+            if isDeleted {
+                try context.deleteAll(FuelEntryRecord.self) { _ in true }
+                try context.deleteAll(ServiceEntryRecord.self) { _ in true }
+                try context.deleteAll(MaintenanceRuleRecord.self) { _ in true }
+            } else {
+                context.insert(FuelEntryRecord(snapshot: fuel(notes: "theirs", updatedAt: theirs)))
+                context.insert(ServiceEntryRecord(snapshot: service(notes: "theirs", updatedAt: theirs)))
+                context.insert(MaintenanceRuleRecord(snapshot: rule(title: "theirs", updatedAt: theirs)))
+            }
+            try context.fetchAll(VehicleRecord.self).forEach { $0.apply(vehicle(name: "theirs", updatedAt: theirs)) }
+            try context.save()
+            let before = try await store.actor.loadSnapshot()
 
-        let invalid = fuel(id: next.recordID, odometer: -1, date: t + 86_400, updatedAt: t + 1)
-        await assertThrows(DataTransferError.self) {
-            _ = try await store.actor.saveFuelEntries([edited, invalid], primaryNewReceiptRawData: photo)
+            // The forms stamp a time later than either version, so only the opened version shows they are stale.
+            let late = theirs + 60
+            let car = vehicle(name: "mine", updatedAt: late), entry = fuel(notes: "mine", updatedAt: late)
+            let work = service(notes: "mine", updatedAt: late), reminder = rule(title: "mine", updatedAt: late)
+            func saveAll(from base: Date) async {
+                await assertThrows(DataTransferError.staleRecord(car.recordID)) {
+                    try await store.actor.saveVehicle(car, expectedBaseUpdatedAt: base)
+                }
+                await assertThrows(DataTransferError.staleRecord(entry.recordID)) {
+                    try await store.actor.saveFuelEntry(entry, expectedBaseUpdatedAt: base, newReceiptRawData: photo)
+                }
+                await assertThrows(DataTransferError.staleRecord(work.recordID)) {
+                    try await store.actor.saveServiceEntry(work, expectedBaseUpdatedAt: base, newReceiptRawData: photo)
+                }
+                await assertThrows(DataTransferError.staleRecord(reminder.recordID)) {
+                    try await store.actor.saveMaintenanceRule(reminder, expectedBaseUpdatedAt: base)
+                }
+            }
+            await saveAll(from: t)
+            await saveAll(from: late) // A version that was never saved is refused too.
+            var after = try await store.actor.loadSnapshot()
+            XCTAssertEqual(after, before)
+            XCTAssertEqual(try store.files(), [])
+            guard !isDeleted else { continue }
+
+            // Opening the current version works, and the edit is newer than it even if this clock is behind.
+            try await store.actor.saveVehicle(vehicle(name: "mine"), expectedBaseUpdatedAt: theirs)
+            try await store.actor.saveFuelEntry(fuel(notes: "mine"), expectedBaseUpdatedAt: theirs)
+            try await store.actor.saveServiceEntry(service(notes: "mine"), expectedBaseUpdatedAt: theirs)
+            try await store.actor.saveMaintenanceRule(rule(title: "mine"), expectedBaseUpdatedAt: theirs)
+            after = try await store.actor.loadSnapshot()
+            XCTAssertEqual(after.vehicles.map(\.name) + after.maintenanceRules.map(\.title), ["mine", "mine"])
+            XCTAssertEqual(after.fuelEntries.map(\.notes) + after.serviceEntries.map(\.notes), ["mine", "mine"])
+            let times = after.vehicles.map(\.updatedAt) + after.fuelEntries.map(\.updatedAt)
+                + after.serviceEntries.map(\.updatedAt) + after.maintenanceRules.map(\.updatedAt)
+            XCTAssertEqual(times.filter { $0 > theirs }.count, 4)
         }
-        var snapshot = try await store.actor.loadSnapshot()
-        XCTAssertEqual(snapshot.fuelEntries, [next])
-        XCTAssertEqual(try store.files(), [])
+    }
 
-        let approved = fuel(id: next.recordID, odometer: 100, date: t + 86_400, approved: true, updatedAt: t + 1)
-        let name = try await store.actor.saveFuelEntries([edited, approved], primaryNewReceiptRawData: photo)
-        snapshot = try await store.actor.loadSnapshot()
-        XCTAssertEqual(snapshot.fuelEntries.map(\.rollbackApproved), [false, true])
-        XCTAssertEqual(snapshot.fuelEntries.map(\.receiptFilename), [name, nil])
-        XCTAssertEqual(try store.files(), [try XCTUnwrap(name)])
-        let nothing = try await store.actor.saveFuelEntries([])
-        XCTAssertNil(nothing)
+    /// The user confirms a backdated reading while another device changes the entry after it.
+    func testApprovingTheNextEntryKeepsAnEditMadeMeanwhile() async throws {
+        let photo = try cleanPhoto(), day = 86_400.0, nextID = UUID()
+        for preset in [UnitPreset.usMPG, .bevMiles] {
+            for isDuplicate in [true, false] {
+                let store = try makeStore(), label = "\(preset), duplicate: \(isDuplicate)"
+                try await store.actor.saveVehicle(vehicle(preset: preset))
+                try await store.actor.saveFuelEntry(fuel(odometer: 1_000))
+                try await store.actor.saveFuelEntry(fuel(id: nextID, odometer: 100, date: t + 2 * day, notes: "original"))
+                try await store.actor.saveFuelEntry(fuel(id: UUID(), odometer: 300, date: t + 3 * day))
+                let seen = RollbackApprovalTarget(recordID: nextID, expectedUpdatedAt: t)
+
+                let newer = fuel(
+                    id: nextID, odometer: 100, date: t + 2 * day, notes: "new duplicate", receipt: "theirs.jpg", updatedAt: t + 60
+                )
+                let context = ModelContext(store.container)
+                if isDuplicate {
+                    context.insert(FuelEntryRecord(snapshot: newer))
+                } else {
+                    try context.fetchAll(FuelEntryRecord.self).filter { $0.recordID == nextID }.forEach { $0.apply(newer) }
+                }
+                try context.save()
+
+                let backdated = fuel(id: UUID(), odometer: 4_000, date: t + day)
+                await assertThrows(DataTransferError.staleRecord(nextID)) {
+                    try await store.actor.saveFuelEntry(backdated, approveFollowing: seen, newReceiptRawData: photo)
+                }
+                var fuel = try await store.actor.loadSnapshot().fuelEntries
+                XCTAssertEqual(fuel.map(\.odometer), [1_000, 100, 300], label)
+                XCTAssertEqual(fuel[1], newer, label)
+                XCTAssertEqual(try store.files(), [], label)
+
+                let refreshed = RollbackApprovalTarget(recordID: nextID, expectedUpdatedAt: fuel[1].updatedAt)
+                let name = try await store.actor.saveFuelEntry(
+                    backdated, approveFollowing: refreshed, newReceiptRawData: photo
+                )
+                fuel = try await store.actor.loadSnapshot().fuelEntries
+                XCTAssertEqual(fuel.map(\.odometer), [1_000, 4_000, 100, 300], label)
+                XCTAssertEqual(fuel.map(\.rollbackApproved), [false, false, true, false], label)
+                XCTAssertGreaterThan(fuel[2].updatedAt, newer.updatedAt, label)
+                XCTAssertEqual(fuel[2], newer.with(rollbackApproved: true, updatedAt: fuel[2].updatedAt), label)
+                XCTAssertEqual(try store.files(), [try XCTUnwrap(name)], label)
+                XCTAssertEqual(lastEfficiency(fuel, preset), 20, label)
+                let copies = try ModelContext(store.container).fetchAll(FuelEntryRecord.self).filter { $0.recordID == nextID }
+                XCTAssertEqual(copies.map(\.notes), Array(repeating: "new duplicate", count: isDuplicate ? 2 : 1), label)
+            }
+        }
+    }
+
+    func testApprovalIsRefusedWhenTheNextEntryIsNoLongerNextOrLower() async throws {
+        let photo = try cleanPhoto(), day = 86_400.0, nextID = UUID()
+        let backdated = fuel(id: UUID(), odometer: 4_000, date: t + day)
+        let next = fuel(id: nextID, odometer: 100, date: t + 3 * day)
+        // Each case keeps the time the user saw, so only the order or the reading gives the change away.
+        let changes: [(String, [FuelEntrySnapshot])] = [
+            ("deleted", []),
+            ("another entry in between", [next, fuel(id: UUID(), odometer: 90, date: t + 2 * day)]),
+            ("moved earlier", [fuel(id: nextID, odometer: 100, date: t)]),
+            ("no longer lower", [fuel(id: nextID, odometer: 4_000, date: t + 3 * day)]),
+        ]
+        for (label, saved) in changes {
+            let store = try makeStore()
+            try await store.actor.saveVehicle(vehicle())
+            for entry in saved { try await store.actor.saveFuelEntry(entry) }
+            let before = try await store.actor.loadSnapshot()
+            await assertThrows(DataTransferError.staleRecord(nextID)) {
+                try await store.actor.saveFuelEntry(
+                    backdated, approveFollowing: RollbackApprovalTarget(recordID: nextID, expectedUpdatedAt: t),
+                    newReceiptRawData: photo
+                )
+            }
+            let after = try await store.actor.loadSnapshot()
+            XCTAssertEqual(after, before, label)
+            XCTAssertEqual(try store.files(), [], label)
+        }
+
+        // An invalid entry is refused as well, and approves nothing.
+        let store = try makeStore()
+        try await store.actor.saveVehicle(vehicle())
+        try await store.actor.saveFuelEntry(next)
+        await assertThrows(DataTransferError.self) {
+            try await store.actor.saveFuelEntry(
+                fuel(id: UUID(), odometer: -1, date: t + day), approveFollowing: .init(recordID: nextID, expectedUpdatedAt: t)
+            )
+        }
+        let after = try await store.actor.loadSnapshot()
+        XCTAssertEqual(after.fuelEntries, [next])
     }
 
     func testReceiptRemovalIsRememberedUntilANewPhotoIsAdded() async throws {
@@ -286,17 +409,48 @@ final class GlovebookPersistenceTests: XCTestCase {
 
     // MARK: Photo cleanup
 
-    func testTemporaryStoreNeverDeletesFilesItDidNotCreate() async throws {
+    func testTemporaryStoreNeverChangesTheFolderItWasGiven() async throws {
         let (old, new) = (try cleanPhoto(), try cleanPhoto(width: 50))
         for name in ["mine.jpg", "other.jpg"] { try old.write(to: receipts.appendingPathComponent(name)) }
-        let store = try makeStore(folder: receipts)
-        let entries = [fuel(receipt: "mine.jpg"), fuel(id: UUID(), odometer: 2_000, receipt: "new.jpg")]
-        _ = try await store.actor.restoreBackup(
-            incoming: payload(fuel: entries, blobs: ["mine.jpg": new, "new.jpg": new]), strategy: .replaceAll
+        func assertUntouched(line: UInt = #line) throws {
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: receipts.path).sorted(), ["mine.jpg", "other.jpg"], line: line)
+            for name in ["mine.jpg", "other.jpg"] {
+                XCTAssertEqual(try Data(contentsOf: receipts.appendingPathComponent(name)), old, name, line: line)
+            }
+        }
+        let store = try makeStore(folder: receipts), actor = store.actor
+        var read = try await actor.loadReceiptImageData(filename: "mine.jpg")
+        XCTAssertEqual(read, old, "Photos that were already there can be read")
+
+        let entries = [fuel(receipt: "MINE.jpg"), fuel(id: UUID(), odometer: 2_000, receipt: "new.jpg")]
+        _ = try await actor.restoreBackup(
+            incoming: payload(fuel: entries, blobs: ["MINE.jpg": new, "new.jpg": new]), strategy: .replaceAll
         )
-        for entry in entries { try await store.actor.deleteFuelEntry(recordID: entry.recordID) }
-        XCTAssertEqual(try store.files(), ["mine.jpg", "other.jpg"], "Only its own photo is cleaned up")
-        XCTAssertEqual(try store.bytes("other.jpg"), old)
+        read = try await actor.loadReceiptImageData(filename: "MINE.jpg")
+        XCTAssertEqual(read, new)
+        XCTAssertEqual(try store.files(), ["MINE.jpg", "new.jpg"])
+        try assertUntouched()
+
+        _ = try await actor.restoreBackup(incoming: BackupPayload(), strategy: .replaceAll)
+        XCTAssertEqual(try store.files(), [], "Its own photos are cleaned up")
+        try assertUntouched()
+        // The older photo of the same name must not come back in place of the deleted one.
+        for name in ["mine.jpg", "new.jpg"] {
+            await assertThrows(ReceiptFileError.missingFile(name)) { _ = try await actor.loadReceiptImageData(filename: name) }
+        }
+    }
+
+    func testTemporaryStoreDeletesItsPrivateFolderWhenItCloses() async throws {
+        func useStore() async throws -> URL {
+            let store = try makeStore()
+            try await store.actor.saveVehicle(vehicle())
+            try await store.actor.saveFuelEntry(fuel(), newReceiptRawData: cleanPhoto())
+            XCTAssertEqual(try store.files().count, 1)
+            return store.actor.writableReceipts
+        }
+        let folder = try await useStore()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: receipts.path))
     }
 
     func testStoredDatabasePrunesOnlyWhenAsked() async throws {
@@ -386,9 +540,13 @@ extension GlovebookPersistenceTests {
     private struct Store {
         let container: ModelContainer
         let actor: DataTransferActor
-        let folder: URL
+        /// Where the store writes. A temporary store has its own folder, which appears with its first photo.
+        var folder: URL { actor.writableReceipts }
 
-        func files() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
+        func files() throws -> [String] {
+            guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        }
         func bytes(_ name: String) throws -> Data { try Data(contentsOf: folder.appendingPathComponent(name)) }
     }
 
@@ -406,16 +564,33 @@ extension GlovebookPersistenceTests {
                 "Test", schema: schema, url: root.appendingPathComponent("test.store"), cloudKitDatabase: .none
             )])
         }
-        return Store(
-            container: container, actor: DataTransferActor(modelContainer: container, receiptsDirectory: folder),
-            folder: folder
-        )
+        return Store(container: container, actor: DataTransferActor(modelContainer: container, receiptsDirectory: folder))
     }
 
     private static let fuelID = UUID(), serviceID = UUID(), ruleID = UUID()
 
-    private func vehicle(name: String = "Wagon", updatedAt: Date? = nil) -> VehicleSnapshot {
-        VehicleSnapshot(recordID: vehicleID, name: name, unitPresetRaw: "usMPG", updatedAt: updatedAt ?? t)
+    private func vehicle(name: String = "Wagon", preset: UnitPreset = .usMPG, updatedAt: Date? = nil) -> VehicleSnapshot {
+        VehicleSnapshot(
+            recordID: vehicleID, name: name, isBEV: preset.isBEV, unitPresetRaw: preset.rawValue, updatedAt: updatedAt ?? t
+        )
+    }
+
+    /// The figure that the log shows for the newest entry.
+    private func lastEfficiency(_ entries: [FuelEntrySnapshot], _ preset: UnitPreset) -> Double? {
+        guard let system = preset.fuelUnitSystem else {
+            return BEVCalculator.calculate(sessions: entries.map {
+                BEVChargeSession(
+                    id: $0.recordID, date: $0.date, odometer: $0.odometer, kWhAdded: $0.quantity, totalCost: $0.totalCost,
+                    rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
+                )
+            }, distanceUnit: preset.distanceUnit, consumptionPer100: preset.isConsumptionPer100).results.last?.efficiency
+        }
+        return FuelCalculator.calculate(entries: entries.map {
+            FuelFillEntry(
+                id: $0.recordID, date: $0.date, odometer: $0.odometer, quantity: $0.quantity, totalCost: $0.totalCost,
+                rollbackApproved: $0.rollbackApproved, createdAt: $0.createdAt
+            )
+        }, unitSystem: system).results.last?.efficiency
     }
 
     private func fuel(

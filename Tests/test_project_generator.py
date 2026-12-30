@@ -116,6 +116,7 @@ class ProjectGeneratorTests(unittest.TestCase):
             self.assertEqual(plistlib.loads(entitlements_path.read_bytes()), {
                 "com.apple.developer.icloud-services": ["CloudKit"],
                 "com.apple.developer.icloud-container-identifiers": ["iCloud.org.example.car"],
+                "aps-environment": "development",
             })
             base = plistlib.loads((out_root / "iOS-Info.plist").read_bytes())
             self.assertNotIn("UIBackgroundModes", base)
@@ -136,7 +137,7 @@ class ProjectGeneratorTests(unittest.TestCase):
             # Going back to the default project must leave nothing behind.
             text = generate_project.generate_project(out_root, bundle_id="org.example.car").read_text()
             self.assertEqual([path.name for path in pbxproj.parent.iterdir()], ["project.pbxproj"])
-            for token in ("CODE_SIGN_ENTITLEMENTS", "ENABLE_ICLOUD", "iCloud", "remote-notification"):
+            for token in ("CODE_SIGN_ENTITLEMENTS", "ENABLE_ICLOUD", "iCloud", "remote-notification", "aps-environment"):
                 self.assertNotIn(token, text)
             self.assertIn('INFOPLIST_FILE = "iOS-Info.plist"', text)
 

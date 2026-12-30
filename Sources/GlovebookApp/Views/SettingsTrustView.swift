@@ -85,7 +85,7 @@ struct SettingsTrustView: View {
 
     private func apply(_ preset: UnitPreset) {
         guard let old = model.activeVehicle else { return }
-        Task { _ = await model.saveVehicle(old.with(preset: preset)) }
+        Task { _ = await model.saveVehicle(old.with(preset: preset), expectedBaseUpdatedAt: old.updatedAt) }
     }
 
     private func thresholdStepper(

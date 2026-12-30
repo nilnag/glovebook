@@ -23,13 +23,15 @@ def write_icloud_files(root: Path, project_dir: Path, *, bundle_id: str, enable_
         info_path.unlink(missing_ok=True)
         return
     # The container name must match GlovebookModelContainerFactory.makeContainer.
+    # CloudKit announces changes from other devices with silent notifications.
     entitlements = {
         "com.apple.developer.icloud-services": ["CloudKit"],
         "com.apple.developer.icloud-container-identifiers": [f"iCloud.{bundle_id}"],
+        # Lets those notifications arrive. Signing for the App Store changes this to "production".
+        "aps-environment": "development",
     }
     entitlements_path.write_bytes(plistlib.dumps(entitlements))
     info = plistlib.loads((root / "iOS-Info.plist").read_bytes())
-    # CloudKit announces changes from other devices with silent notifications.
     info["UIBackgroundModes"] = ["remote-notification"]
     info_path.write_bytes(plistlib.dumps(info))
 

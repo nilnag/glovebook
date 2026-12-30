@@ -311,6 +311,31 @@ final class GlovebookServicesTests: XCTestCase {
         XCTAssertTrue(try text(reading: 15_001, on: later).contains("Overdue"))
     }
 
+    /// A backup may hold a vehicle reading without a date. The Garage evaluates the same helper's result.
+    func testBinderAndGarageAgreeOnAnUndatedVehicleReading() throws {
+        let car = VehicleSnapshot(
+            recordID: vehicleID, name: "Wagon", unitPresetRaw: "usMPG", odometerReading: 15_001, updatedAt: baseDate + 60
+        )
+        let fill = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: vehicleID, date: baseDate, odometer: 12_000, quantity: 10, totalCost: 35,
+            createdAt: baseDate, updatedAt: baseDate
+        )
+        let latest = LatestOdometer.reading(vehicle: car, fuel: [fill], services: [])
+        XCTAssertEqual(latest, 15_001)
+        let rule = MaintenanceRuleInput(title: "Tires", intervalDistance: 5_000, lastServiceOdometer: 10_000)
+        let garage = MaintenanceReminderEvaluator.evaluate(
+            rule, currentDate: baseDate + 120, currentOdometer: latest, usesKilometers: false
+        )
+        XCTAssertEqual(garage.status, .overdue)
+        let text = try pdfText(ResaleBinderPDFRenderer.render(input: ResaleBinderInput(
+            vehicle: car, fuelEntries: [fill], maintenanceRules: [MaintenanceRuleSnapshot(
+                recordID: rule.id, vehicleID: vehicleID, title: rule.title, intervalDistance: rule.intervalDistance,
+                lastServiceOdometer: rule.lastServiceOdometer, updatedAt: baseDate
+            )], generatedAt: baseDate + 120
+        )))
+        XCTAssertTrue(text.contains("15,001 mi") && text.contains("Overdue"), text)
+    }
+
     func testBinderKeepsEveryWordOfAVeryLongNote() throws {
         let words = (0..<3_000).map { "word\($0)" }
         let entry = ServiceEntrySnapshot(

@@ -169,3 +169,32 @@ public enum MaintenanceReminderEvaluator: Sendable {
         return scaled.isFinite ? scaled.rounded() / 1_000_000 : value
     }
 }
+
+/// The one rule for a vehicle's latest odometer reading. The Garage and the resale binder both use it, so they always
+/// agree on what is due.
+public enum LatestOdometer: Sendable {
+    /// Compares fill-ups, charges, services, and the vehicle's own reading by date, odometer, creation time, then ID.
+    /// Records of other vehicles are ignored. A vehicle reading without a date counts from its last edit.
+    /// - Parameters:
+    ///   - limit: Readings after this time do not count.
+    ///   - excludingFuelID: An entry to leave out, such as the one being edited.
+    public static func reading(
+        vehicle: VehicleSnapshot, fuel: [FuelEntrySnapshot], services: [ServiceEntrySnapshot],
+        upTo limit: Date = .distantFuture, excludingFuelID: UUID? = nil
+    ) -> Double? {
+        typealias Reading = (date: Date, odometer: Double, createdAt: Date, id: String)
+        var readings: [Reading] = fuel
+            .filter { $0.vehicleID == vehicle.recordID && $0.recordID != excludingFuelID }
+            .map { ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString) }
+        for entry in services where entry.vehicleID == vehicle.recordID {
+            if let odometer = entry.odometer {
+                readings.append((entry.date, odometer, entry.createdAt, entry.recordID.uuidString))
+            }
+        }
+        if let odometer = vehicle.odometerReading {
+            let date = vehicle.odometerReadingDate ?? vehicle.updatedAt
+            readings.append((date, odometer, vehicle.updatedAt, vehicle.recordID.uuidString))
+        }
+        return readings.filter { $0.date <= limit }.max { $0 < $1 }?.odometer
+    }
+}

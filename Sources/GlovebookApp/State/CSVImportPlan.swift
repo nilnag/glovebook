@@ -23,8 +23,8 @@ struct CSVImportPlan: Sendable {
     }
 
     private struct Key: Hashable {
-        /// Whole seconds, because some apps drop fractions when they export.
-        let second: Double
+        /// The exact instant. Rounding would merge two entries made within one second.
+        let time: Double
         let odometer, quantity: Double
         let cost: Decimal
         let isFull, missedPrevious: Bool
@@ -33,18 +33,17 @@ struct CSVImportPlan: Sendable {
         let receipt: String?
 
         init(_ entry: FuelEntrySnapshot) {
-            (second, odometer, quantity) = (Self.second(entry.date), entry.odometer, entry.quantity)
+            (time, odometer, quantity) = (entry.date.timeIntervalSinceReferenceDate, entry.odometer, entry.quantity)
             (cost, isFull, missedPrevious) = (entry.totalCost, entry.isFull, entry.missedPrevious)
             (notes, receipt) = (Self.trimmed(entry.notes), entry.receiptFilename?.lowercased())
         }
 
         init(_ row: CSVFuelRow) {
-            (second, odometer, quantity) = (Self.second(row.date), row.odometer, row.quantity)
+            (time, odometer, quantity) = (row.date.timeIntervalSinceReferenceDate, row.odometer, row.quantity)
             (cost, isFull, missedPrevious) = (row.totalCost, row.isFull, row.missedPrevious)
             (notes, receipt) = (Self.trimmed(row.notes), row.receiptFilename?.lowercased())
         }
 
-        private static func second(_ date: Date) -> Double { date.timeIntervalSinceReferenceDate.rounded() }
         private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 }

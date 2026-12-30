@@ -295,18 +295,8 @@ private struct BinderComposer {
         canvas.text("Receipt image not available.", style: .detail, x: 166, width: 262)
     }
 
-    /// Uses the same order as the rest of the app: date, then odometer, then when the record was made.
     private var latestOdometer: Double? {
-        let vehicle = input.vehicle
-        var readings = fuel.map { ($0.date, $0.odometer, $0.createdAt, $0.recordID.uuidString) }
-        readings += services.compactMap { entry in
-            entry.odometer.map { (entry.date, $0, entry.createdAt, entry.recordID.uuidString) }
-        }
-        if let odometer = vehicle.odometerReading {
-            let date = vehicle.odometerReadingDate ?? vehicle.updatedAt
-            readings.append((date, odometer, vehicle.updatedAt, vehicle.recordID.uuidString))
-        }
-        return readings.max { $0 < $1 }?.1
+        LatestOdometer.reading(vehicle: input.vehicle, fuel: fuel, services: services)
     }
 
     /// Text the owner typed, with hidden values removed. Nil when nothing is left to show.

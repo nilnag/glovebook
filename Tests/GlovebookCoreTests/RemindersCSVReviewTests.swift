@@ -207,6 +207,59 @@ final class MaintenanceReminderTests: XCTestCase {
     }
 }
 
+final class LatestOdometerTests: XCTestCase {
+    private let car = UUID(), start = day(2026, 1, 1)
+
+    private func vehicle(_ reading: Double? = nil, on date: Date? = nil, updatedAt: Date? = nil) -> VehicleSnapshot {
+        VehicleSnapshot(
+            recordID: car, name: "Wagon", unitPresetRaw: "usMPG", odometerReading: reading, odometerReadingDate: date,
+            updatedAt: updatedAt ?? start
+        )
+    }
+
+    private func fuel(_ odometer: Double, days: Double, vehicle: UUID? = nil) -> FuelEntrySnapshot {
+        FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: vehicle ?? car, date: start + days * 86_400, odometer: odometer, quantity: 10,
+            totalCost: 35, createdAt: start, updatedAt: start
+        )
+    }
+
+    private func service(_ odometer: Double?, days: Double) -> ServiceEntrySnapshot {
+        ServiceEntrySnapshot(
+            recordID: UUID(), vehicleID: car, date: start + days * 86_400, odometer: odometer, category: .tires,
+            title: "Tires", totalCost: 1, createdAt: start, updatedAt: start
+        )
+    }
+
+    func testNewestReadingWinsWhateverItsSource() {
+        let fills = [fuel(12_000, days: 2), fuel(90_000, days: 9, vehicle: UUID())]
+        func latest(_ vehicle: VehicleSnapshot, _ services: [ServiceEntrySnapshot] = []) -> Double? {
+            LatestOdometer.reading(vehicle: vehicle, fuel: fills, services: services)
+        }
+        XCTAssertNil(LatestOdometer.reading(vehicle: vehicle(), fuel: [], services: [service(nil, days: 1)]))
+        XCTAssertEqual(latest(vehicle()), 12_000, "Other vehicles do not count")
+        XCTAssertEqual(latest(vehicle(), [service(11_000, days: 3), service(nil, days: 4)]), 11_000)
+        XCTAssertEqual(latest(vehicle(), [service(12_500, days: 2)]), 12_500, "The higher reading wins at the same time")
+        XCTAssertEqual(latest(vehicle(15_001, on: start)), 12_000)
+        XCTAssertEqual(latest(vehicle(15_001, on: start + 5 * 86_400)), 15_001)
+        // Without a date, the vehicle's last edit counts instead.
+        XCTAssertEqual(latest(vehicle(15_001, updatedAt: start + 5 * 86_400)), 15_001)
+        XCTAssertEqual(latest(vehicle(15_001, updatedAt: start)), 12_000)
+    }
+
+    func testLimitAndExcludedEntry() {
+        let fills = [fuel(10_000, days: 1), fuel(11_000, days: 2), fuel(12_000, days: 3)]
+        func latest(upTo days: Double, excluding id: UUID? = nil) -> Double? {
+            LatestOdometer.reading(
+                vehicle: vehicle(), fuel: fills, services: [], upTo: start + days * 86_400, excludingFuelID: id
+            )
+        }
+        XCTAssertEqual(latest(upTo: 2), 11_000)
+        XCTAssertEqual(latest(upTo: 2, excluding: fills[1].recordID), 10_000)
+        XCTAssertNil(latest(upTo: 0))
+    }
+}
+
 // MARK: - CSV parsing and serializing
 
 final class CSVParserTests: XCTestCase {

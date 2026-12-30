@@ -76,9 +76,11 @@ if "CloudKit" not in entitlements.get("com.apple.developer.icloud-services", [])
     sys.exit("FAIL: The signed app has no CloudKit entitlement.")
 if sys.argv[3] not in entitlements.get("com.apple.developer.icloud-container-identifiers", []):
     sys.exit(f"FAIL: The signed app cannot use the container {sys.argv[3]}.")
+if entitlements.get("aps-environment") not in ("development", "production"):
+    sys.exit("FAIL: The signed app has no aps-environment entitlement, so it cannot receive sync notifications.")
 if "remote-notification" not in info.get("UIBackgroundModes", []):
     sys.exit("FAIL: Info.plist has no remote-notification background mode.")
-print("PASS: iCloud entitlements and remote-notification are present.")
+print("PASS: iCloud and push entitlements and remote-notification are present.")
 PY
 fi
 
