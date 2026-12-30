@@ -30,6 +30,14 @@ public enum CSVImportPreset: String, Sendable, CaseIterable, Equatable {
     case generic
 }
 
+/// How to read a column named only `price`, which can hold a unit price or a total.
+public enum CSVPriceColumnMode: String, Sendable, CaseIterable, Equatable {
+    case unitPrice
+    case totalCost
+    /// Refuses to guess: the import throws unless the file has an explicit cost or unit-price column.
+    case requireExplicit
+}
+
 /// One fuel row. Odometer and quantity keep the units of the source file; CSV carries no unit data.
 public struct CSVFuelRow: Sendable, Equatable {
     public let date: Date
@@ -39,6 +47,8 @@ public struct CSVFuelRow: Sendable, Equatable {
     public let isFull: Bool
     public let missedPrevious: Bool
     public let notes: String
+    /// `importFuelCSV` checks this with `BackupPackageCodec.isValidReceiptFilename`. The initializer does
+    /// not, so code that builds rows directly must validate the name before using it for file access.
     public let receiptFilename: String?
 
     public init(
@@ -210,13 +220,23 @@ public enum CSVEngine: Sendable {
                 || byte == UInt8(ascii: "\r") || byte == UInt8(ascii: "\n")
         }
         guard needsQuotes else { return value }
-        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        // Works on scalars because a quote plus a combining mark is one `Character`, which a string search skips.
+        var escaped = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            if scalar == "\"" { escaped.append(scalar) }
+            escaped.append(scalar)
+        }
+        return "\"" + String(escaped) + "\""
     }
 
     /// True for text such as `=A1` and also `'=A1`, so that `neutralized` can always be undone exactly.
+    /// Looks past leading spaces, control characters, and byte order marks, which spreadsheets may drop.
     private static func startsLikeFormula(_ value: String) -> Bool {
-        guard let first = value.unicodeScalars.first(where: { $0 != "'" }) else { return false }
-        return ["=", "+", "-", "@", "\t", "\r"].contains(first)
+        let body = value.unicodeScalars.drop { $0 == "'" }
+        guard let first = body.first else { return false }
+        if ["\t", "\r", "\n"].contains(first) { return true }
+        let visible = body.first { $0 != "\u{FEFF}" && $0.value > 0x20 && !$0.properties.isWhitespace }
+        return visible.map { ["=", "+", "-", "@"].contains($0) } ?? false
     }
 
     private static func neutralized(_ value: String) -> String {
@@ -224,21 +244,30 @@ public enum CSVEngine: Sendable {
         return "'" + value
     }
 
+    /// Exact inverse of `neutralized`.
     private static func withoutFormulaPrefix(_ value: String) -> String {
-        guard value.unicodeScalars.first == "'", startsLikeFormula(value) else { return value }
-        return String(value.unicodeScalars.dropFirst())
+        guard value.unicodeScalars.first == "'" else { return value }
+        let stripped = String(value.unicodeScalars.dropFirst())
+        return startsLikeFormula(stripped) && !isNumeric(stripped) ? stripped : value
     }
 
     // MARK: - Fuel import
+
+    private static let glovebookExportHeaders = [
+        "date", "odometer", "quantity", "total_cost", "is_full", "missed_previous", "notes", "receipt_filename",
+    ]
 
     private struct ColumnAliases {
         let date: [String]
         let odometer: [String]
         let quantity: [String]
-        let cost: [String]
+        /// Could be a unit price or a total, so `CSVPriceColumnMode` decides.
+        var ambiguousPrice: [String] = []
         let full: [String]
         let partial: [String]
         let missed: [String]
+        let totalCost = ["total cost", "total price", "cost"]
+        let unitPrice = ["price per unit", "price per gallon", "price per liter", "price per litre", "unit price"]
         let notes = ["notes", "note"]
         let receipt = ["receipt filename", "receipt"]
     }
@@ -253,7 +282,7 @@ public enum CSVEngine: Sendable {
                 date: ["fuelup date", "date"],
                 odometer: ["odometer", "miles", "km"],
                 quantity: ["gallons", "liters", "litres", "quantity"],
-                cost: ["total cost", "price"],
+                ambiguousPrice: ["price"],
                 full: [],
                 partial: ["partial fuelup", "partial"],
                 missed: ["missed fuelup", "missed"]
@@ -263,17 +292,15 @@ public enum CSVEngine: Sendable {
                 date: ["date"],
                 odometer: ["odometer"],
                 quantity: ["fill amount", "gallons", "liters", "litres"],
-                cost: ["total cost", "total price", "cost"],
-                full: [],
-                partial: ["partial", "partial fill"],
-                missed: ["missed", "missed fill"]
+                full: ["full tank", "is full", "full"],
+                partial: ["partial tank", "partial fill", "partial"],
+                missed: ["reset", "missed fill", "missed", "missed fuelup"]
             )
         case .generic:
             ColumnAliases(
                 date: ["date"],
                 odometer: ["odometer"],
                 quantity: ["quantity", "gallons", "liters", "litres", "kwh"],
-                cost: ["total cost", "cost"],
                 full: ["is full", "full"],
                 partial: ["partial"],
                 missed: ["missed previous", "missed"]
@@ -285,14 +312,16 @@ public enum CSVEngine: Sendable {
         let date: Int
         let odometer: Int
         let quantity: Int
-        let cost: Int
+        let totalCost: Int?
+        let unitPrice: Int?
+        let ambiguousPrice: Int?
         let full: Int?
         let partial: Int?
         let missed: Int?
         let notes: Int?
         let receipt: Int?
 
-        init(header: Record, aliases: ColumnAliases) throws {
+        init(header: Record, aliases: ColumnAliases, priceColumnMode: CSVPriceColumnMode) throws {
             let names = header.fields.map(CSVEngine.normalizedHeader)
             func find(_ candidates: [String]) -> Int? {
                 candidates.lazy.compactMap { names.firstIndex(of: $0) }.first
@@ -306,7 +335,21 @@ public enum CSVEngine: Sendable {
             date = try require(aliases.date, "date")
             odometer = try require(aliases.odometer, "odometer")
             quantity = try require(aliases.quantity, "quantity")
-            cost = try require(aliases.cost, "total cost")
+            totalCost = find(aliases.totalCost)
+            unitPrice = find(aliases.unitPrice)
+            ambiguousPrice = find(aliases.ambiguousPrice)
+            if totalCost == nil, unitPrice == nil {
+                guard ambiguousPrice != nil else {
+                    throw CSVParseError(line: header.line, message: "Missing required column: total cost.")
+                }
+                guard priceColumnMode != .requireExplicit else {
+                    throw CSVParseError(
+                        line: header.line,
+                        message: "Ambiguous 'price' column: specify priceColumnMode (.unitPrice or .totalCost) "
+                            + "or include a 'total_cost' column."
+                    )
+                }
+            }
             full = find(aliases.full)
             partial = find(aliases.partial)
             missed = find(aliases.missed)
@@ -317,19 +360,32 @@ public enum CSVEngine: Sendable {
 
     /// Imports fuel rows. Throws for broken CSV or a missing required column; a bad row is reported in
     /// `rowErrors` and the rest still import. Rows with no content at all are skipped.
-    public static func importFuelCSV(_ text: String, preset: CSVImportPreset) throws -> CSVImportResult {
+    ///
+    /// - Parameters:
+    ///   - priceColumnMode: Meaning of a bare `price` column. Explicit total and unit-price columns win over it.
+    ///   - stripFormulaPrefix: Whether to remove the `'` that `serialize` adds to formula-like text. By default
+    ///     only a file with Glovebook's own export header is treated that way, so other files keep their text.
+    public static func importFuelCSV(
+        _ text: String,
+        preset: CSVImportPreset,
+        priceColumnMode: CSVPriceColumnMode = .requireExplicit,
+        stripFormulaPrefix: Bool? = nil
+    ) throws -> CSVImportResult {
         let records = try parseRecords(text)
         guard let header = records.first else {
             throw CSVParseError(line: 1, message: "The file has no header row.")
         }
-        let columns = try ColumnMap(header: header, aliases: aliases(for: preset))
+        let columns = try ColumnMap(header: header, aliases: aliases(for: preset), priceColumnMode: priceColumnMode)
+        let shouldStripFormulaPrefix = stripFormulaPrefix
+            ?? (preset == .generic && header.fields == glovebookExportHeaders)
 
         var rows: [CSVFuelRow] = []
         var rowErrors: [CSVParseError] = []
         for record in records.dropFirst() where !record.fields.allSatisfy({ trimmed($0).isEmpty }) {
             do {
                 rows.append(try fuelRow(
-                    record, columns: columns, columnCount: header.fields.count, preset: preset
+                    record, columns: columns, columnCount: header.fields.count,
+                    priceColumnMode: priceColumnMode, stripsFormulaPrefix: shouldStripFormulaPrefix
                 ))
             } catch let error as CSVParseError {
                 rowErrors.append(error)
@@ -342,7 +398,8 @@ public enum CSVEngine: Sendable {
         _ record: Record,
         columns: ColumnMap,
         columnCount: Int,
-        preset: CSVImportPreset
+        priceColumnMode: CSVPriceColumnMode,
+        stripsFormulaPrefix: Bool
     ) throws -> CSVFuelRow {
         func fail(_ message: String) -> CSVParseError {
             CSVParseError(line: record.line, message: message)
@@ -364,8 +421,40 @@ public enum CSVEngine: Sendable {
             throw fail("Invalid \(label) value: \(value).")
         }
         func text(_ index: Int?) -> String {
-            // Only our own exports (read as generic) carry the formula-safety prefix.
-            preset == .generic ? withoutFormulaPrefix(cell(index)) : cell(index)
+            stripsFormulaPrefix ? withoutFormulaPrefix(cell(index)) : cell(index)
+        }
+        func totalCost(_ text: String) throws -> Decimal {
+            guard let cost = parseMoney(text, allowsGrouping: true), cost >= 0 else {
+                throw fail("Invalid total cost: \(text).")
+            }
+            return cost
+        }
+        // Uses the exact decimal quantity text, so no binary rounding reaches the money math.
+        func totalCost(unitPriceText: String, quantityText: String) throws -> Decimal {
+            // "3,499" could be a decimal comma, so grouping is not accepted for unit prices.
+            guard let unitPrice = parseMoney(unitPriceText, allowsGrouping: false), unitPrice >= 0 else {
+                throw fail("Invalid unit price: \(unitPriceText).")
+            }
+            guard let quantity = parseDecimal(quantityText, allowsGrouping: false),
+                  let cost = UnitConversions.calculateTotalCost(quantity: quantity, unitPrice: unitPrice) else {
+                throw fail("Cannot calculate total cost from \(quantityText) × \(unitPriceText).")
+            }
+            return cost
+        }
+        func resolveTotalCost(quantityText: String) throws -> Decimal {
+            let total = trimmed(cell(columns.totalCost))
+            if !total.isEmpty { return try totalCost(total) }
+            let unitPrice = trimmed(cell(columns.unitPrice))
+            if !unitPrice.isEmpty { return try totalCost(unitPriceText: unitPrice, quantityText: quantityText) }
+            let price = trimmed(cell(columns.ambiguousPrice))
+            if !price.isEmpty {
+                switch priceColumnMode {
+                case .unitPrice: return try totalCost(unitPriceText: price, quantityText: quantityText)
+                case .totalCost: return try totalCost(price)
+                case .requireExplicit: break
+                }
+            }
+            throw fail("Missing total cost.")
         }
 
         // Extra cells usually mean an unquoted comma, which would silently cut a note short.
@@ -387,37 +476,38 @@ public enum CSVEngine: Sendable {
             throw fail("Invalid quantity: \(quantityText).")
         }
 
-        let costText = try required(columns.cost, "total cost")
-        guard let totalCost = parseCost(costText), totalCost >= 0 else {
-            throw fail("Invalid total cost: \(costText).")
-        }
+        let cost = try resolveTotalCost(quantityText: quantityText)
 
         let full = try flag(columns.full, "full fill", yes: "full", no: "partial")
         let partial = try flag(columns.partial, "partial fill", yes: "partial", no: "full")
+        if let full, let partial, full == partial {
+            throw fail("Conflicting full and partial fill values.")
+        }
         let missed = try flag(columns.missed, "missed fill", yes: "missed", no: "")
-        let receipt = text(columns.receipt)
+
+        let receipt = trimmed(text(columns.receipt))
+        guard receipt.isEmpty || BackupPackageCodec.isValidReceiptFilename(receipt) else {
+            throw fail("Invalid receipt filename: \(receipt).")
+        }
 
         return CSVFuelRow(
             date: date,
             odometer: odometer,
             quantity: quantity,
-            totalCost: totalCost,
+            totalCost: cost,
             isFull: full ?? partial.map { !$0 } ?? true,
             missedPrevious: missed ?? false,
             notes: text(columns.notes),
-            receiptFilename: trimmed(receipt).isEmpty ? nil : receipt
+            receiptFilename: receipt.isEmpty ? nil : receipt
         )
     }
 
     // MARK: - Fuel export
 
-    /// Writes rows that `importFuelCSV(_:preset: .generic)` reads back unchanged.
+    /// Writes rows that `importFuelCSV(_:preset: .generic)` reads back unchanged, given valid receipt names.
     public static func exportFuelCSV(_ rows: [CSVFuelRow]) -> String {
         serialize(
-            headers: [
-                "date", "odometer", "quantity", "total_cost",
-                "is_full", "missed_previous", "notes", "receipt_filename",
-            ],
+            headers: glovebookExportHeaders,
             rows: rows.map { row in
                 [
                     formatDate(row.date),
@@ -464,14 +554,19 @@ public enum CSVEngine: Sendable {
         return number
     }
 
-    private static func parseCost(_ value: String) -> Decimal? {
-        let amount = value.hasPrefix("$") ? trimmed(String(value.dropFirst())) : value
-        let plain = ungrouped(amount)
+    private static func parseDecimal(_ value: String, allowsGrouping: Bool) -> Decimal? {
+        let plain = allowsGrouping ? ungrouped(value) : value
         guard isNumeric(plain),
-              let cost = Decimal(string: plain, locale: Locale(identifier: "en_US_POSIX")),
-              cost.isFinite
+              let number = Decimal(string: plain, locale: Locale(identifier: "en_US_POSIX")),
+              number.isFinite
         else { return nil }
-        return cost
+        return number
+    }
+
+    /// A decimal amount with an optional leading `$`.
+    private static func parseMoney(_ value: String, allowsGrouping: Bool) -> Decimal? {
+        let amount = value.hasPrefix("$") ? trimmed(String(value.dropFirst())) : value
+        return parseDecimal(amount, allowsGrouping: allowsGrouping)
     }
 
     /// Shortest text that reads back as the same `Double`, without a trailing `.0`.

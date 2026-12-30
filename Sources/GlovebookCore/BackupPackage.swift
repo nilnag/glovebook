@@ -13,6 +13,8 @@ public enum BackupValidationError: Error, Sendable, Equatable {
     case duplicateRecordID(UUID)
     case invalidValue(String)
     case missingReceiptBlob(String)
+    /// Merging would mix readings recorded in different units under this vehicle.
+    case incompatibleVehicleUnits(UUID)
     case decodingFailed(String)
 }
 
@@ -22,12 +24,11 @@ public enum BackupValidationError: Error, Sendable, Equatable {
 fileprivate protocol BackupRecord: Codable, Equatable, Sendable {
     var recordID: UUID { get }
     var updatedAt: Date { get }
-    var receiptFilename: String? { get }
     func validate() throws
 }
 
-extension BackupRecord {
-    fileprivate var receiptFilename: String? { nil }
+fileprivate protocol ReceiptRecord: BackupRecord {
+    var receiptFilename: String? { get set }
 }
 
 extension KeyedDecodingContainer {
@@ -86,10 +87,18 @@ public struct VehicleSnapshot: Sendable, Equatable, Codable, BackupRecord {
 
     fileprivate func validate() throws {
         try BackupValueCheck.check("vehicle", dates: ["updatedAt": updatedAt])
+        guard try unitPreset().isBEV == isBEV else { throw BackupValidationError.invalidValue("vehicle.isBEV") }
+    }
+
+    fileprivate func unitPreset() throws -> UnitPreset {
+        guard let preset = UnitPreset(rawValue: unitPresetRaw) else {
+            throw BackupValidationError.invalidValue("vehicle.unitPresetRaw")
+        }
+        return preset
     }
 }
 
-public struct FuelEntrySnapshot: Sendable, Equatable, Codable, BackupRecord {
+public struct FuelEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord {
     public let recordID, vehicleID: UUID
     public let date, createdAt, updatedAt: Date
     public let odometer, quantity: Double
@@ -97,7 +106,7 @@ public struct FuelEntrySnapshot: Sendable, Equatable, Codable, BackupRecord {
     public let isFull, missedPrevious, rollbackApproved: Bool
     public let startSoCPercent, endSoCPercent: Double?
     public let notes: String
-    public let receiptFilename: String?
+    public fileprivate(set) var receiptFilename: String?
 
     public init(
         recordID: UUID, vehicleID: UUID, date: Date, odometer: Double, quantity: Double, totalCost: Decimal,
@@ -140,14 +149,15 @@ public struct FuelEntrySnapshot: Sendable, Equatable, Codable, BackupRecord {
     }
 }
 
-public struct ServiceEntrySnapshot: Sendable, Equatable, Codable, BackupRecord {
+public struct ServiceEntrySnapshot: Sendable, Equatable, Codable, ReceiptRecord {
     public let recordID, vehicleID: UUID
     public let date, createdAt, updatedAt: Date
     public let odometer: Double?
     public let category: ServiceCategory
     public let title, notes: String
     public let isDIY: Bool
-    public let shopName, receiptFilename: String?
+    public let shopName: String?
+    public fileprivate(set) var receiptFilename: String?
     public let partsCost, laborCost, totalCost: Decimal
 
     public init(
@@ -335,6 +345,7 @@ public enum BackupPackageCodec: Sendable {
         for (path, data) in files where path.hasPrefix(receiptsPrefix) {
             receiptBlobs[String(path.dropFirst(receiptsPrefix.count))] = data
         }
+        try rejectCaseCollisions(in: receiptBlobs)
         let payload = BackupPayload(
             vehicles: try decodeRecords(vehiclesPath, in: files),
             fuelEntries: try decodeRecords(fuelPath, in: files),
@@ -358,9 +369,11 @@ public enum BackupPackageCodec: Sendable {
     }
 
     /// Both inputs should already be validated. Merging keeps the newer `updatedAt`; incoming wins ties.
+    /// An incoming image that shares a name with a different kept image is renamed, so neither is lost.
+    /// Throws `incompatibleVehicleUnits` if a merge would mix readings in different units.
     public static func applyRestore(
         existing: BackupPayload, incoming: BackupPayload, strategy: BackupMergeStrategy
-    ) -> BackupPayload {
+    ) throws -> BackupPayload {
         switch strategy {
         case .replaceAll:
             var result = incoming
@@ -369,20 +382,38 @@ public enum BackupPackageCodec: Sendable {
             return result
 
         case .mergeByRecordID:
-            let fuel = merge(existing.fuelEntries, incoming.fuelEntries)
-            let service = merge(existing.serviceEntries, incoming.serviceEntries)
-            var result = BackupPayload(
-                vehicles: merge(existing.vehicles, incoming.vehicles).records,
-                fuelEntries: fuel.records,
-                serviceEntries: service.records,
-                maintenanceRules: merge(existing.maintenanceRules, incoming.maintenanceRules).records
-            )
-            let incomingReceipts = fuel.incomingReceipts.union(service.incomingReceipts)
-            for name in result.referencedReceipts {
-                let (old, new) = (existing.receiptBlobs[name], incoming.receiptBlobs[name])
-                result.receiptBlobs[name] = incomingReceipts.contains(name) ? (new ?? old) : (old ?? new)
+            let vehicles = Merged(existing.vehicles, incoming.vehicles)
+            var fuel = Merged(existing.fuelEntries, incoming.fuelEntries)
+            var service = Merged(existing.serviceEntries, incoming.serviceEntries)
+            let rules = Merged(existing.maintenanceRules, incoming.maintenanceRules)
+
+            let incomingVehicles = Dictionary(incoming.vehicles.map { ($0.recordID, $0) }) { $1 }
+            for old in existing.vehicles {
+                guard let new = incomingVehicles[old.recordID] else { continue }
+                let (oldUnits, newUnits) = (try old.unitPreset(), try new.unitPreset())
+                if oldUnits.distanceUnit == newUnits.distanceUnit, oldUnits.quantityUnit == newUnits.quantityUnit,
+                   old.isBEV == new.isBEV { continue }
+                let (id, losing) = (old.recordID, !vehicles.incomingIDs.contains(old.recordID))
+                let mixesUnits = fuel.contains(fromIncoming: losing) { $0.vehicleID == id }
+                    || service.contains(fromIncoming: losing) { $0.vehicleID == id && $0.odometer != nil }
+                    || rules.contains(fromIncoming: losing) {
+                        $0.vehicleID == id && ($0.intervalDistance ?? $0.lastServiceOdometer) != nil
+                    }
+                if mixesUnits { throw BackupValidationError.incompatibleVehicleUnits(id) }
             }
-            return result
+
+            // Existing records claim their names first, so an incoming record can never replace their images.
+            var linker = ReceiptLinker()
+            for fromIncoming in [false, true] {
+                let own = fromIncoming ? incoming.receiptBlobs : existing.receiptBlobs
+                let other = fromIncoming ? existing.receiptBlobs : incoming.receiptBlobs
+                linker.relink(&fuel, fromIncoming: fromIncoming) { own[$0] ?? other[$0] }
+                linker.relink(&service, fromIncoming: fromIncoming) { own[$0] ?? other[$0] }
+            }
+            return BackupPayload(
+                vehicles: vehicles.records, fuelEntries: fuel.records, serviceEntries: service.records,
+                maintenanceRules: rules.records, receiptBlobs: linker.blobs
+            )
         }
     }
 
@@ -453,8 +484,9 @@ public enum BackupPackageCodec: Sendable {
             guard vehicleIDs.contains(rule.vehicleID) else {
                 throw BackupValidationError.invalidValue("maintenanceRule references missing vehicle \(rule.vehicleID)")
             }
-            if let m = rule.intervalMonths, m <= 0 {
-                throw BackupValidationError.invalidValue("maintenanceRule intervalMonths must be positive")
+            let maximumMonths = MaintenanceReminderEvaluator.maximumIntervalMonths
+            if let m = rule.intervalMonths, !(1...maximumMonths).contains(m) {
+                throw BackupValidationError.invalidValue("maintenanceRule intervalMonths out of 1...\(maximumMonths)")
             }
             if let d = rule.intervalDistance, d <= 0 {
                 throw BackupValidationError.invalidValue("maintenanceRule intervalDistance must be positive")
@@ -464,8 +496,17 @@ public enum BackupPackageCodec: Sendable {
             }
         }
         for name in payload.receiptBlobs.keys.sorted() { try BackupValueCheck.receiptFilename(name) }
+        try rejectCaseCollisions(in: payload.receiptBlobs)
         for name in payload.referencedReceipts.sorted() where payload.receiptBlobs[name] == nil {
             throw BackupValidationError.missingReceiptBlob(name)
+        }
+    }
+
+    /// `a.jpg` and `A.jpg` are one file on a default macOS volume, so one image would replace the other.
+    private static func rejectCaseCollisions(in receiptBlobs: [String: Data]) throws {
+        var seenLowercased = Set<String>()
+        for name in receiptBlobs.keys.sorted() where !seenLowercased.insert(name.lowercased()).inserted {
+            throw BackupValidationError.invalidPath(name)
         }
     }
 
@@ -481,26 +522,67 @@ public enum BackupPackageCodec: Sendable {
 
     // MARK: Merge
 
-    private static func merge<Record: BackupRecord>(
-        _ existing: [Record], _ incoming: [Record]
-    ) -> (records: [Record], incomingReceipts: Set<String>) {
+    private struct Merged<Record: BackupRecord> {
         var records: [Record] = []
-        var indexByID: [UUID: Int] = [:]
-        var incomingIDs = Set<UUID>()
-        for (batch, isIncoming) in [(existing, false), (incoming, true)] {
-            for record in batch {
-                if let index = indexByID[record.recordID] {
-                    guard record.updatedAt >= records[index].updatedAt else { continue }
-                    records[index] = record
-                } else {
-                    indexByID[record.recordID] = records.count
-                    records.append(record)
+        /// Records whose surviving copy came from the incoming payload.
+        private(set) var incomingIDs = Set<UUID>()
+
+        init(_ existing: [Record], _ incoming: [Record]) {
+            var indexByID: [UUID: Int] = [:]
+            for (batch, isIncoming) in [(existing, false), (incoming, true)] {
+                for record in batch {
+                    if let index = indexByID[record.recordID] {
+                        guard record.updatedAt >= records[index].updatedAt else { continue }
+                        records[index] = record
+                    } else {
+                        indexByID[record.recordID] = records.count
+                        records.append(record)
+                    }
+                    if isIncoming { incomingIDs.insert(record.recordID) }
                 }
-                if isIncoming { incomingIDs.insert(record.recordID) }
             }
         }
-        let receipts = records.filter { incomingIDs.contains($0.recordID) }.compactMap(\.receiptFilename)
-        return (records, Set(receipts))
+
+        func contains(fromIncoming: Bool, where matches: (Record) -> Bool) -> Bool {
+            records.contains { incomingIDs.contains($0.recordID) == fromIncoming && matches($0) }
+        }
+    }
+
+    /// Gives each distinct receipt image its own filename, ignoring case. Identical images share one file.
+    private struct ReceiptLinker {
+        private(set) var blobs: [String: Data] = [:]
+        private var claimedNames: [String: String] = [:]
+
+        mutating func relink<Record: ReceiptRecord>(
+            _ merged: inout Merged<Record>, fromIncoming: Bool, blob: (String) -> Data?
+        ) {
+            let order = merged.records.indices
+                .filter { merged.incomingIDs.contains(merged.records[$0].recordID) == fromIncoming }
+                .sorted { merged.records[$0].recordID.uuidString < merged.records[$1].recordID.uuidString }
+            for index in order {
+                // Validated payloads always have the image; otherwise `encode` reports it as missing.
+                guard let name = merged.records[index].receiptFilename, let data = blob(name) else { continue }
+                merged.records[index].receiptFilename = claim(name, data)
+            }
+        }
+
+        private mutating func claim(_ name: String, _ data: Data) -> String {
+            var (candidate, attempt) = (name, 0)
+            while let owner = claimedNames[candidate.lowercased()] {
+                if blobs[owner] == data { return owner }
+                attempt += 1
+                candidate = Self.deterministicRenamedReceipt(original: name, blob: data, attempt: attempt)
+            }
+            claimedNames[candidate.lowercased()] = candidate
+            blobs[candidate] = data
+            return candidate
+        }
+
+        /// `scan.jpg` becomes `scan-<hash>.jpg`, then `scan-<hash>-2.jpg`, always within 128 bytes.
+        private static func deterministicRenamedReceipt(original: String, blob: Data, attempt: Int) -> String {
+            let suffix = "-\(sha256Hex(blob).prefix(8))" + (attempt > 1 ? "-\(attempt)" : "") + ".jpg"
+            return original.dropLast(".jpg".count).prefix(128 - suffix.count) + suffix
+        }
     }
 
     // MARK: JSON
@@ -590,24 +672,8 @@ public enum BackupPackageCodec: Sendable {
                 "interval_distance": r.intervalDistance.map(plain),
             ])
         }
-        let lines = [columns] + rows.map { row in columns.map { row[$0] ?? "" } }
-        let text = lines.map { $0.map(formatCSVField).joined(separator: ",") + "\r\n" }.joined()
-        return Data(text.utf8)
-    }
-
-    /// RFC 4180 quoting. Works on scalars because Swift treats CRLF as one Character.
-    private static func formatCSVField(_ field: String) -> String {
-        guard field.unicodeScalars.contains(where: { $0 == "," || $0 == "\"" || $0 == "\r" || $0 == "\n" }) else {
-            return field
-        }
-        var quoted = String.UnicodeScalarView()
-        quoted.append("\"")
-        for scalar in field.unicodeScalars {
-            if scalar == "\"" { quoted.append("\"") }
-            quoted.append(scalar)
-        }
-        quoted.append("\"")
-        return String(quoted)
+        let matrix = rows.map { row in columns.map { row[$0] ?? "" } }
+        return Data(CSVEngine.serialize(headers: columns, rows: matrix, neutralizeFormulas: true).utf8)
     }
 
     private static func plain(_ value: Double) -> String {

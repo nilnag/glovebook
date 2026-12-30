@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 import plistlib
 import re
@@ -10,12 +11,13 @@ GLOVEBOOK_APP_DIR = SOURCES_DIR / "GlovebookApp"
 PACKAGE_SWIFT = ROOT / "Package.swift"
 PRIVACY_MANIFEST = ROOT / "PrivacyInfo.xcprivacy"
 
-# Any run of argument text, including one level of nested parentheses.
-_ARGS = r"(?:[^()]|\([^()]*\))*?"
+INFO_PLISTS = (ROOT / "iOS-Info.plist", ROOT / "macOS-Info.plist")
+
+_IMPORT_KIND = r"(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
 
 FORBIDDEN_SWIFT_PATTERNS = (
     (r"\bvalue\s*\(\s*forKey", "value(forKey"),
-    (r"@\s*unchecked\s+Sendable\b", "@unchecked Sendable"),
+    (r"@\s*unchecked\s+(?:Swift\s*\.\s*)?Sendable\b", "@unchecked Sendable"),
     (r"\bnonisolated\s*\(\s*unsafe\s*\)", "nonisolated(unsafe)"),
     (r"\bSubscriptionStoreView\b", "SubscriptionStoreView"),
     (r"\bStoreView\b", "StoreView"),
@@ -23,37 +25,51 @@ FORBIDDEN_SWIFT_PATTERNS = (
     (r"\bProduct\s*\.\s*products\b", "Product.products"),
     (r"\bTransaction\s*\.\s*currentEntitlements\b", "Transaction.currentEntitlements"),
     (r"\bSKStoreReviewController\b", "SKStoreReviewController"),
-    # CloudKit cannot sync unique constraints.
-    (rf"@\s*Attribute\s*\({_ARGS}\.\s*unique\b", "@Attribute(.unique)"),
-    # Sync is opt-in, so the database must be .none or .private(...), including inside a ternary.
+    (r"\bProductView\b", "ProductView"),
+    (r"\bProduct\s*\.\s*SubscriptionInfo\b", "Product.SubscriptionInfo"),
+    (r"\bAppStore\s*\.\s*showManageSubscriptions\b", "AppStore.showManageSubscriptions"),
+    (r"\bAppStore\s*\.\s*sync\b", "AppStore.sync"),
+    (r"\bAppTransaction\s*\.\s*refresh\b", "AppTransaction.refresh"),
+    (r"\bSKPayment\w*", "SKPayment"),
+    (r"\bSKProductsRequest\b", "SKProductsRequest"),
+    (r"\.\s*manageSubscriptionsSheet\s*\(", ".manageSubscriptionsSheet("),
+    (r"\.\s*offerCodeRedemption\s*\(", ".offerCodeRedemption("),
+    (r"\.\s*subscriptionStatusTask\s*\(", ".subscriptionStatusTask("),
+    (r"\.\s*currentEntitlementTask\s*\(", ".currentEntitlementTask("),
+    (r"\.\s*storeButton\s*\(", ".storeButton("),
+    (r"\.\s*subscriptionStoreControlStyle\s*\(", ".subscriptionStoreControlStyle("),
+    # A re-export would let other files use StoreKit without importing it, which skips the checks below.
     (
-        r"\bcloudKitDatabase\s*:\s*(?:[^(),{};=]|\([^()]*\))*?\.\s*automatic\b",
-        "cloudKitDatabase: .automatic",
+        r"@\s*_exported\s+(?:(?:@\s*\w+|public|package|internal|fileprivate|private)\s+)*"
+        rf"import\s+{_IMPORT_KIND}`?StoreKit\b",
+        "@_exported import StoreKit",
     ),
+    # Glovebook has no networking.
+    (r"\bURLSession\b", "URLSession"),
+    (r"\bURLRequest\b", "URLRequest"),
 )
+UNIQUE_LABEL = "@Attribute(.unique)"
+AUTOMATIC_SYNC_LABEL = "cloudKitDatabase: .automatic"
+IMPLICIT_SYNC_LABEL = "ModelConfiguration without cloudKitDatabase"
+
+ATTRIBUTE_CALL = r"@\s*(?:SwiftData\s*\.\s*)?Attribute\s*\("
+MODEL_CONFIGURATION_CALL = r"\b(?:SwiftData\s*\.\s*)?ModelConfiguration\s*(?:\.\s*init\s*)?\("
 
 # Checked only in files that import StoreKit, because SwiftUI has its own Transaction type.
 ADDITIONAL_IAP_PATTERNS = (
     (r"\bTransaction\s*\.\s*updates\b", "Transaction.updates"),
     (r"\bTransaction\s*\.\s*(?:all|latest|unfinished)\b", "Transaction history"),
-    (r"\bProduct\s*\.\s*SubscriptionInfo\b", "Product.SubscriptionInfo"),
-    (r"\bProductView\b", "ProductView"),
-    (r"\bAppStore\s*\.\s*showManageSubscriptions\b", "AppStore.showManageSubscriptions"),
-    (r"\bAppStore\s*\.\s*sync\b", "AppStore.sync"),
-    (r"\bAppTransaction\s*\.\s*refresh\b", "AppTransaction.refresh"),
     (r"\.\s*purchase\s*\(", ".purchase("),
-    (r"\bSKPayment\w*", "SKPayment"),
-    (r"\bSKProductsRequest\b", "SKProductsRequest"),
 )
 
 STOREKIT_IMPORT_PATTERN = re.compile(
-    r"(?<![.`\w])import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?StoreKit\b"
+    rf"(?<![.`\w])import\s+{_IMPORT_KIND}`?StoreKit\b"
 )
 ALLOWED_STOREKIT_PATTERN = re.compile(
     r"\bAppStore\s*\.\s*requestReview\s*\(\s*in\s*:|\bAppTransaction\s*\.\s*shared\b"
 )
 SWIFT_IMPORT_PATTERN = re.compile(
-    r"(?<![.`\w])import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
+    rf"(?<![.`\w])import\s+{_IMPORT_KIND}"
     r"(`?[A-Za-z_][A-Za-z0-9_]*`?(?:\s*\.\s*`?[A-Za-z_][A-Za-z0-9_]*`?)*)"
 )
 ALLOWED_CORE_IMPORTS = frozenset({"Foundation", "CryptoKit"})
@@ -87,14 +103,89 @@ REQUIRED_API_REASONS = {
 }
 
 
+# Keywords that can come right before an expression, and so before a regex literal.
+_EXPRESSION_KEYWORDS = frozenset(
+    "as await case catch consume copy defer do else for guard if in is repeat return switch throw try unsafe "
+    "where while yield".split()
+)
+
+
+def _bare_regex_may_start(out: list[str], boundary: tuple[int, bool]) -> bool:
+    """Say whether a `/` after the stripped code in `out` can start a regex instead of dividing.
+
+    `boundary` is the length of `out` after the last literal or interpolation start, and whether that
+    was a literal. A regex may follow anything on a new line, as in the Swift lexer.
+    """
+    start, after_literal = boundary
+    k = len(out) - 1
+    while k >= start and out[k].isspace():
+        if out[k] in "\r\n":
+            return True
+        k -= 1
+    end = k
+    while k >= start and out[k] in "?!":
+        k -= 1
+    if k < start:
+        return not after_literal
+    if end != k and out[k].isspace():
+        return True  # A ternary `?` or a prefix `!`.
+    if out[k] in ")]}`":
+        return False
+    word = ""
+    while k >= start and (out[k].isalnum() or out[k] in "_$"):
+        word = out[k] + word
+        k -= 1
+    return not word or (word in _EXPRESSION_KEYWORDS and not (k >= start and out[k] == "."))
+
+
+def _regex_end(source: str, start: int, hashes: int) -> int | None:
+    """Return the index after a regex literal whose body begins at `start`, or None if it is not one."""
+    n = len(source)
+    close = "/" + "#" * hashes
+    line_end = next((k for k in range(start, n) if source[k] in "\r\n"), n)
+    # Only `#/` with nothing else on its line may span lines.
+    limit = n if hashes and not source[start:line_end].strip() else line_end
+    if not hashes and (start >= limit or source[start] in " \t"):
+        return None
+    in_class = False
+    depth = 0
+    escape_end = -1
+    i = start
+    while i < limit:
+        ch = source[i]
+        if ch == "\\":
+            i += 2
+            escape_end = i
+            continue
+        if source.startswith(close, i) and not in_class:
+            # Swift reads `(/, /)` and `f(/) + g(/)` as operators, not as regex literals.
+            if not hashes and source[i - 1] in " \t" and i != escape_end:
+                return None
+            return i + len(close)
+        if not hashes:
+            if in_class:
+                in_class = ch != "]"
+            elif ch == "[":
+                in_class = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return None
+        i += 1
+    return None
+
+
 def _strip_swift_comments_and_strings(source: str) -> str:
-    """Strip Swift // line comments, nested /* */ block comments, and string literals.
+    """Strip Swift // line comments, nested /* */ block comments, string literals, and regex literals.
 
     Comments and literal text are replaced with whitespace (preserving newlines).
     Code inside string interpolations (\\(...) and \\#(...)) is preserved for scanning.
     """
     out: list[str] = []
     stack: list[tuple[str, int, bool]] = [("code", 0, False)]
+    boundary = (0, False)
     i = 0
     n = len(source)
 
@@ -127,12 +218,27 @@ def _strip_swift_comments_and_strings(source: str) -> str:
                 continue
 
             ch = source[i]
+            if ch == "/" and _bare_regex_may_start(out, boundary):
+                end = _regex_end(source, i + 1, 0)
+                if end is not None:
+                    out.append(" ")
+                    boundary = (len(out), True)
+                    i = end
+                    continue
+
             if ch == "#" or ch == '"':
                 hashes = 0
                 j = i
                 while j < n and source[j] == "#":
                     hashes += 1
                     j += 1
+                if j < n and source[j] == "/":
+                    end = _regex_end(source, j + 1, hashes)
+                    if end is not None:
+                        out.extend(c if c == "\n" else " " for c in source[i:end])
+                        boundary = (len(out), True)
+                        i = end
+                        continue
                 if j < n and source[j] == '"':
                     if source.startswith('"""', j):
                         stack.append(("string", hashes, True))
@@ -174,6 +280,7 @@ def _strip_swift_comments_and_strings(source: str) -> str:
             if source.startswith(close_delim, i):
                 stack.pop()
                 out.append(" ")
+                boundary = (len(out), True)
                 i += len(close_delim)
                 continue
 
@@ -182,6 +289,7 @@ def _strip_swift_comments_and_strings(source: str) -> str:
                 if after_escape < n and source[after_escape] == "(":
                     stack.append(("code", 0, True))
                     out.append(" ")
+                    boundary = (len(out), False)
                     i = after_escape + 1
                     continue
                 if after_escape < n:
@@ -200,6 +308,61 @@ def _strip_swift_comments_and_strings(source: str) -> str:
             i += 1
 
     return "".join(out)
+
+
+def _iter_balanced_paren_calls(code: str, pattern: str) -> Iterator[str]:
+    """Yield the argument text of each call whose opening parenthesis ends a match of `pattern`."""
+    for match in re.finditer(pattern, code):
+        depth = 1
+        end = match.end()
+        while end < len(code) and depth > 0:
+            depth += {"(": 1, ")": -1}.get(code[end], 0)
+            end += 1
+        yield code[match.end():end - 1] if depth == 0 else code[match.end():]
+
+
+def _split_top_level_arguments(text: str) -> list[str]:
+    arguments = [""]
+    depth = 0
+    for ch in text:
+        depth += (ch in "([{") - (ch in ")]}")
+        if ch == "," and depth == 0:
+            arguments.append("")
+        else:
+            arguments[-1] += ch
+    return arguments
+
+
+def _scan_swiftdata_calls(code: str) -> list[str]:
+    labels: list[str] = []
+    # CloudKit cannot sync unique constraints.
+    if any(re.search(r"\.\s*`?unique\b", args) for args in _iter_balanced_paren_calls(code, ATTRIBUTE_CALL)):
+        labels.append(UNIQUE_LABEL)
+
+    # Sync is opt-in, so the database must be .none or .private(...). Leaving it out means .automatic.
+    def databases(args: str) -> list[str]:
+        return [a for a in _split_top_level_arguments(args) if re.match(r"\s*`?cloudKitDatabase`?\s*:", a)]
+
+    # Every call is checked for .automatic, so `.init(...)` and wrapper functions are covered too.
+    if any(
+        re.search(r"\.\s*`?automatic\b", database)
+        for args in _iter_balanced_paren_calls(code, r"\(")
+        for database in databases(args)
+    ):
+        labels.append(AUTOMATIC_SYNC_LABEL)
+    if any(not databases(args) for args in _iter_balanced_paren_calls(code, MODEL_CONFIGURATION_CALL)):
+        labels.append(IMPLICIT_SYNC_LABEL)
+    return labels
+
+
+def _forbidden_plist_keys(value: object) -> list[str]:
+    """Find location and tracking permission keys at any depth."""
+    if isinstance(value, dict):
+        found = [k for k in value if k.startswith("NSLocation") or k == "NSUserTrackingUsageDescription"]
+        return found + [k for child in value.values() for k in _forbidden_plist_keys(child)]
+    if isinstance(value, list):
+        return [k for child in value for k in _forbidden_plist_keys(child)]
+    return []
 
 
 def _scan_imports_against_allowlist(
@@ -224,9 +387,11 @@ def _scan_app_imports(path_label: str, source: str) -> list[str]:
 
 def _scan_package_dependencies(source: str) -> list[str]:
     code = _strip_swift_comments_and_strings(source)
-    if re.search(r"\.\s*package\s*\(", code):
-        return ["Package.swift: external .package(...) dependency is forbidden"]
-    return []
+    return [
+        f"Package.swift: external .{name}(...) dependency is forbidden"
+        for name in ("package", "binaryTarget")
+        if re.search(rf"\.\s*{name}\s*\(", code)
+    ]
 
 
 def _scan_swift_source(path_label: str, source: str) -> list[str]:
@@ -236,6 +401,7 @@ def _scan_swift_source(path_label: str, source: str) -> list[str]:
         for pattern, label in FORBIDDEN_SWIFT_PATTERNS
         if re.search(pattern, code)
     ]
+    violations.extend(f"{path_label}: forbidden token '{label}'" for label in _scan_swiftdata_calls(code))
     if STOREKIT_IMPORT_PATTERN.search(code):
         if not ALLOWED_STOREKIT_PATTERN.search(code):
             violations.append(
@@ -305,6 +471,8 @@ class HygieneTests(unittest.TestCase):
             'dependencies: [.package(url: "https://example.com/sdk.git", from: "1.0.0")]',
             'dependencies: [\n  .package(\n    path: "../Local"\n  )\n]',
             'dependencies: [Package.Dependency.package(url: "https://example.com/sdk.git", from: "1.0.0")]',
+            'targets: [.binaryTarget(name: "SDK", path: "SDK.xcframework")]',
+            'targets: [Target\n  .binaryTarget(\n    name: "SDK", url: "https://example.com/sdk.zip", checksum: "0")]',
         ):
             self.assertTrue(_scan_package_dependencies(sample), f"Failed to flag: {sample!r}")
         for sample in (
@@ -386,7 +554,23 @@ class HygieneTests(unittest.TestCase):
             "@Attribute(.externalStorage, .unique) var id: UUID",
             '@Attribute(.transformable(by: "T"), .unique) var id: UUID',
             "@Attribute(Schema.Attribute.Option.unique) var id: UUID",
+            "@SwiftData.Attribute(.unique) var id: UUID",
+            "@Attribute(.transformable(by: Foo(bar: 1)), .unique) var id: UUID",
+            "@Attribute(.transformable(by: A(b: C(d: E()))), .unique) var id: UUID",
+            "final class Foo: @unchecked Swift.Sendable {}",
+            "final class Foo: @unchecked Swift\n  . Sendable {}",
             "ModelConfiguration(cloudKitDatabase: .automatic)",
+            'ModelConfiguration("Glovebook")',
+            "ModelConfiguration()",
+            "SwiftData.ModelConfiguration.init(isStoredInMemoryOnly: f(cloudKitDatabase: .none))",
+            "ModelConfiguration(cloudKitDatabase: mode == .on ? .private(id(a(b))) : .automatic)",
+            "ModelConfiguration(schema: Schema([A.self, B.self]), cloudKitDatabase: (((.automatic))))",
+            "let c: ModelConfiguration = .init(cloudKitDatabase: .automatic)",
+            "@_exported import StoreKit",
+            "@_exported\n  import struct `StoreKit`.Product",
+            "@_exported @preconcurrency public import StoreKit",
+            "let session = URLSession.shared",
+            'let request = URLRequest(url: url)',
             "ModelConfiguration(cloudKitDatabase:\n    .automatic)",
             "ModelConfiguration(cloudKitDatabase: ModelConfiguration.CloudKitDatabase.automatic)",
             'ModelConfiguration(cloudKitDatabase: on ? .private("iCloud.\\(id)") : .automatic)',
@@ -434,6 +618,9 @@ class HygieneTests(unittest.TestCase):
             "@Attribute(.externalStorage) var blob: Data?\nlet unique = names.unique\n",
             'ModelConfiguration(cloudKitDatabase: on ? .private("iCloud.\\(id)") : .none)\n',
             "ModelConfiguration(cloudKitDatabase: .none, other: .automatic)\n",
+            "ModelConfiguration(schema: Schema([A.self, B.self]), cloudKitDatabase: on ? .private(id(a(b))) : .none)\n",
+            "@Attribute(.transformable(by: Foo(bar: 1))) var x: Foo\nlet y = names.unique\n",
+            "@_exported import Foundation\nimport SwiftUI\n",
             "import SwiftUI\nfunc f(t: Transaction) { _ = t.animation }\n",
         ]
         for sample in safe_samples:
@@ -469,8 +656,28 @@ class HygieneTests(unittest.TestCase):
             "SKStoreReviewController": "SKStoreReviewController.requestReview()",
             "@Attribute(.unique)": "@Attribute(.unique) var recordID: UUID = UUID()",
             "cloudKitDatabase: .automatic": "let c = ModelConfiguration(cloudKitDatabase: .automatic)",
+            "ModelConfiguration without cloudKitDatabase": 'let c = ModelConfiguration("Glovebook")',
+            "ProductView": 'let v = ProductView(id: "x")',
+            "Product.SubscriptionInfo": "var info: Product.SubscriptionInfo? = nil",
+            "AppStore.showManageSubscriptions": "try await AppStore.showManageSubscriptions(in: scene)",
+            "AppStore.sync": "try await AppStore.sync()",
+            "AppTransaction.refresh": "_ = try await AppTransaction.refresh()",
+            "SKPayment": "SKPaymentQueue.default().restoreCompletedTransactions()",
+            "SKProductsRequest": "let req = SKProductsRequest(productIdentifiers: [])",
+            ".manageSubscriptionsSheet(": "view.manageSubscriptionsSheet(isPresented: $on)",
+            ".offerCodeRedemption(": "view.offerCodeRedemption(isPresented: $on)",
+            ".subscriptionStatusTask(": 'view.subscriptionStatusTask(for: "g") { _ in }',
+            ".currentEntitlementTask(": 'view.currentEntitlementTask(for: "p") { _ in }',
+            ".storeButton(": "view.storeButton(.visible, for: .restorePurchases)",
+            ".subscriptionStoreControlStyle(": "view.subscriptionStoreControlStyle(.buttons)",
+            "@_exported import StoreKit": "@_exported import StoreKit",
+            "URLSession": "let s = URLSession.shared",
+            "URLRequest": "let r = URLRequest(url: url)",
         }
-        self.assertEqual(set(forbidden_swift_probes), {lbl for _, lbl in FORBIDDEN_SWIFT_PATTERNS})
+        self.assertEqual(
+            set(forbidden_swift_probes),
+            {lbl for _, lbl in FORBIDDEN_SWIFT_PATTERNS} | {UNIQUE_LABEL, AUTOMATIC_SYNC_LABEL, IMPLICIT_SYNC_LABEL},
+        )
         for label, snippet in forbidden_swift_probes.items():
             hits = _scan_swift_source("SingleForbidden.swift", snippet)
             self.assertTrue(
@@ -481,14 +688,7 @@ class HygieneTests(unittest.TestCase):
         iap_probes = {
             "Transaction.updates": "for await u in Transaction.updates { _ = u }",
             "Transaction history": "for await t in Transaction.all { _ = t }",
-            "ProductView": 'let v = ProductView(id: "x")',
-            "AppTransaction.refresh": "_ = try await AppTransaction.refresh()",
-            "Product.SubscriptionInfo": "var info: Product.SubscriptionInfo? = nil",
-            "AppStore.showManageSubscriptions": "try await AppStore.showManageSubscriptions(in: scene)",
-            "AppStore.sync": "try await AppStore.sync()",
             ".purchase(": "let _ = try await item.purchase()",
-            "SKPayment": "SKPaymentQueue.default().restoreCompletedTransactions()",
-            "SKProductsRequest": "let req = SKProductsRequest(productIdentifiers: [])",
         }
         self.assertEqual(set(iap_probes), {lbl for _, lbl in ADDITIONAL_IAP_PATTERNS})
         for label, snippet in iap_probes.items():
@@ -531,6 +731,44 @@ class HygieneTests(unittest.TestCase):
             "let a = 1  \nlet b = 2",
         )
 
+    def test_regex_literals_cannot_hide_code(self) -> None:
+        # Each literal holds a quote or comment marker that would otherwise swallow the code after it.
+        for literal in (
+            '#/"""/#', '/"""/', "#/ /* /#", "#/ // /#", "#/https:///#", '/[/]"""/', '##/"/#"""/##', '#/a\\/#"""/#',
+            '#/\n  """ /*\n/#', '/\\/"""/', '/("""|a)/', '/"""\\ /', '/[)]"""/',
+        ):
+            for prefix in (
+                "let r = ", "let r = try? ", "let r = on ? x : ", "return ", "f(", "f(a, ", "{ x in ", "a.b()\n",
+                "a = !", "let s = \"\"; let r = ", "let r = on ? ",
+            ):
+                for separator in ("\n", "; "):
+                    sample = f"{prefix}{literal}{separator}nonisolated(unsafe) var x = 1\n"
+                    self.assertTrue(_scan_swift_source("Regex.swift", sample), f"Hidden by: {sample!r}")
+                    self.assertEqual(_strip_swift_comments_and_strings(sample).count("\n"), sample.count("\n"))
+        safe = 'let r = /value(forKey: "x")/\nlet s = #/URLSession/#\nlet t = #/\nURLRequest\n/#\n'
+        self.assertEqual(_scan_swift_source("Safe.swift", safe), [])
+
+    def test_division_and_operators_are_not_regex_literals(self) -> None:
+        for sample in (
+            "a / b / c", "a/b/c", "(a)/b/c", "a[0]/b/c", "4/b/c", "a!/b/c", "self/b/c", "x.in/b/c", "`in`/b/c",
+            "a /b/c", "f(/, /)", "f(/) + g(/)", "x /= b; y /= c", "a /* c */ / b / c", "f(/x\\\\ /)", "let q = a /\n  b / c",
+        ):
+            stripped = _strip_swift_comments_and_strings(sample)
+            self.assertEqual(stripped.replace(" ", ""), sample.replace("/* c */", "").replace(" ", ""))
+        for sample in (
+            '"s"/asset.value(forKey: "k")/c', '"\\(a/asset.value(forKey: "k")/c)"', "#/a/#/URLSession.shared/c",
+        ):
+            self.assertTrue(_scan_swift_source("Division.swift", sample), f"Hidden by: {sample!r}")
+        self.assertNotIn("re", _strip_swift_comments_and_strings('"\\(a) \\(/re/)"'))
+
+    def test_info_plists_request_no_location_or_tracking(self) -> None:
+        for path in INFO_PLISTS:
+            with path.open("rb") as fh:
+                self.assertEqual(_forbidden_plist_keys(plistlib.load(fh)), [], path.name)
+        for key in ("NSLocationWhenInUseUsageDescription", "NSLocationTemporaryUsageDescriptionDictionary",
+                    "NSUserTrackingUsageDescription"):
+            self.assertEqual(_forbidden_plist_keys({"a": [{key: "why"}]}), [key])
+
     def test_privacy_manifest_matches_data_not_collected_and_required_reasons(self) -> None:
         self.assertTrue(PRIVACY_MANIFEST.is_file(), "Missing PrivacyInfo.xcprivacy")
         with PRIVACY_MANIFEST.open("rb") as fh:
@@ -543,20 +781,12 @@ class HygieneTests(unittest.TestCase):
         api_entries = manifest.get("NSPrivacyAccessedAPITypes")
         self.assertIsInstance(api_entries, list)
 
-        reasons_by_category: dict[str, set[str]] = {}
-        for entry in api_entries:
-            category = entry.get("NSPrivacyAccessedAPIType")
-            reasons = entry.get("NSPrivacyAccessedAPITypeReasons", [])
-            if isinstance(category, str) and isinstance(reasons, list):
-                reasons_by_category.setdefault(category, set()).update(reasons)
-
-        for category, expected_reason in REQUIRED_API_REASONS.items():
-            self.assertIn(category, reasons_by_category, f"Missing API category {category}")
-            self.assertIn(
-                expected_reason,
-                reasons_by_category[category],
-                f"Missing reason {expected_reason} for {category}",
-            )
+        # Exact match: an extra category or reason is as wrong as a missing one.
+        declared = [
+            (entry.get("NSPrivacyAccessedAPIType"), entry.get("NSPrivacyAccessedAPITypeReasons"))
+            for entry in api_entries
+        ]
+        self.assertCountEqual(declared, [(category, [reason]) for category, reason in REQUIRED_API_REASONS.items()])
 
 
 if __name__ == "__main__":

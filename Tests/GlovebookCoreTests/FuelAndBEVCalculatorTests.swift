@@ -25,6 +25,15 @@ private func assertRejected<T: Codable>(_ value: T, _ label: String, file: Stati
     }
 }
 
+private func permutations<T>(_ items: [T]) -> [[T]] {
+    guard items.count > 1 else { return [items] }
+    return items.indices.flatMap { index -> [[T]] in
+        var rest = items
+        let item = rest.remove(at: index)
+        return permutations(rest).map { [item] + $0 }
+    }
+}
+
 // MARK: - Units and currency
 
 final class UnitAndCurrencyTests: XCTestCase {
@@ -368,6 +377,85 @@ final class FuelEngineTests: XCTestCase {
         XCTAssertEqual(distance(approved: false), 300)
     }
 
+    func testCostSummaryRollbackWinsOverMissedFill() {
+        // The row at 1,040 is both a rollback and a missed fill.
+        func summary(approved: Bool, full: Bool = true) -> CostSummary {
+            FuelCalculator.calculateCostSummary(entries: [
+                fill(0, 10_000, 5, cost: 1), fill(1, 1_040, 5, cost: 2, full: full, missed: true, rollback: approved),
+                fill(2, 10_400, 5, cost: 40), fill(3, 10_500, 5, cost: 20),
+            ])
+        }
+        for broken in [summary(approved: false), summary(approved: true, full: false)] {
+            XCTAssertEqual(broken, CostSummary(totalSpend: 63, validDistance: 100, costPerDistance: dec("0.20")))
+        }
+        XCTAssertEqual(summary(approved: true).validDistance, 9_460)
+    }
+
+    func testCostSummaryPartialFillNeverStartsAChain() {
+        let expected = CostSummary(totalSpend: 61, validDistance: 100, costPerDistance: dec("0.20"))
+        // First fill, after a missed fill, and after an approved rollback.
+        let resets = [
+            [fill(1, 1_000, 5, cost: 1, full: false)],
+            [fill(0, 900, 5, cost: 1), fill(1, 1_000, 5, full: false, missed: true)],
+            [fill(0, 9_000, 5, cost: 1), fill(1, 1_000, 5, full: false, rollback: true)],
+        ]
+        for reset in resets {
+            let summary = FuelCalculator.calculateCostSummary(entries: reset + [
+                fill(2, 1_050, 5, cost: 10, full: false), fill(3, 1_100, 5, cost: 30), fill(4, 1_200, 5, cost: 20),
+            ])
+            XCTAssertEqual(summary, expected)
+        }
+    }
+
+    func testCostSummaryCountsSplitPurchasesOnlyAtMeasuredStops() {
+        func stop(_ dayOffset: Double, _ odometer: Double, _ cost: Decimal, full: Bool, created: Double) -> FuelFillEntry {
+            FuelFillEntry(
+                date: day(dayOffset), odometer: odometer, quantity: 5, totalCost: cost, isFull: full, createdAt: day(created)
+            )
+        }
+        // $10 partial, then $20 full, at one stop 100 miles on.
+        let split = [stop(1, 1_100, 10, full: false, created: 1), stop(1, 1_100, 20, full: true, created: 1.1)]
+        let measured = FuelCalculator.calculateCostSummary(entries: [fill(0, 1_000, 10, cost: 40)] + split)
+        XCTAssertEqual(measured, CostSummary(totalSpend: 70, validDistance: 100, costPerDistance: dec("0.30")))
+
+        // A split baseline stop is still baseline-only.
+        let baseline = [stop(0, 1_000, 40, full: true, created: 0), stop(0, 1_000, 7, full: false, created: 0.1)]
+        let excluded = FuelCalculator.calculateCostSummary(entries: baseline + split)
+        XCTAssertEqual(excluded, CostSummary(totalSpend: 77, validDistance: 100, costPerDistance: dec("0.30")))
+
+        // A second purchase at the stop where a missed fill or rollback broke the chain is excluded too.
+        for (odometer, missed) in [(2_000.0, true), (50.0, false)] {
+            let broken = FuelCalculator.calculateCostSummary(entries: [
+                fill(0, 1_000, 10, cost: 40), fill(1, 1_100, 5, cost: 30),
+                fill(2, odometer, 5, cost: 50, missed: missed, rollback: !missed), fill(3, odometer, 5, cost: 60),
+            ])
+            XCTAssertEqual(broken, CostSummary(totalSpend: 180, validDistance: 100, costPerDistance: dec("0.30")))
+        }
+    }
+
+    func testCostSummaryLeavesOutRejectedRows() {
+        let summary = FuelCalculator.calculateCostSummary(entries: [
+            fill(0, 1_000, 10, cost: 40), fill(1, 1_050, 0, cost: 400), fill(2, 1_100, 5, cost: 20),
+        ])
+        XCTAssertEqual(summary, CostSummary(totalSpend: 60, validDistance: 100, costPerDistance: dec("0.20")))
+    }
+
+    func testFullyTiedFillsIgnoreInputOrder() {
+        let tied = [(2.0, 10, false), (5.0, 20, true), (3.0, 30, false)].map { quantity, cost, full in
+            FuelFillEntry(date: day(1), odometer: 1_100, quantity: quantity, totalCost: Decimal(cost), isFull: full)
+        }
+        let entries = [fill(0, 1_000, 10, cost: 40)] + tied + [fill(2, 1_300, 8, cost: 25)]
+        let expected = FuelCalculator.calculate(entries: entries, unitSystem: .usMPG)
+        XCTAssertEqual(
+            expected.results[1...3].map(\.entryID.uuidString), tied.map(\.id.uuidString).sorted(), "id breaks the tie"
+        )
+        let cost = FuelCalculator.calculateCostSummary(entries: entries)
+        for shuffled in permutations(entries) {
+            XCTAssertEqual(FuelCalculator.calculate(entries: shuffled, unitSystem: .usMPG), expected)
+            XCTAssertEqual(FuelCalculator.calculateCostSummary(entries: shuffled), cost)
+        }
+    }
+
     func testFuelEntryCodable() throws {
         let entry = FuelFillEntry(
             date: day(1), odometer: 1_234.5, quantity: 9.87, totalCost: dec("34.56"),
@@ -531,6 +619,42 @@ final class BEVCalculatorTests: XCTestCase {
             XCTAssertNil(summary.exactEfficiency, "energy across an invalid session is unknown")
             XCTAssertEqual(summary.totalChargingCost, 10)
             XCTAssertEqual(summary.totalKWh, 80)
+        }
+    }
+
+    func testSecondSessionAtAStopClosesExactSpan() throws {
+        let sessions = [charge(0, 0, 30, end: 80), charge(1, 100, 20, end: 60), charge(2, 100, 5, end: 80)]
+        let summary = BEVCalculator.calculate(sessions: sessions)
+        XCTAssertEqual(notes(summary), [.initialBaseline, .openRollingOnly, .matchedSoCSpan])
+        XCTAssertEqual(summary.results[2].efficiencyKind, .exactMatchedSoC)
+        XCTAssertEqual(summary.results[2].deltaDistance, 100)
+        XCTAssertEqual(try XCTUnwrap(summary.results[2].efficiency), 4, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(summary.exactEfficiency), 4, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(summary.approximateEfficiency), 4, accuracy: 1e-9)
+        XCTAssertEqual(summary.exactMatchedDistance, 100)
+        XCTAssertEqual(summary.exactMatchedKWh, 25, accuracy: 1e-9)
+
+        // The closed span's anchors are gone: 60% at mile 200 must not match 60% at mile 100 and overlap it.
+        let longer = BEVCalculator.calculate(sessions: sessions + [
+            charge(3, 100, 1, end: 81), charge(4, 200, 10, end: 60), charge(5, 200, 9, end: 80),
+        ])
+        XCTAssertEqual(
+            notes(longer).suffix(3), [.zeroDistance, .openRollingOnly, .matchedSoCSpan], "one stop alone never matches"
+        )
+        XCTAssertEqual(longer.exactMatchedDistance, 200)
+        XCTAssertEqual(longer.exactMatchedDistance, longer.totalValidDistance)
+        XCTAssertEqual(longer.exactMatchedKWh, 45, accuracy: 1e-9)
+    }
+
+    func testFullyTiedSessionsIgnoreInputOrder() {
+        let tied = [(20.0, 60.0), (5.0, 80.0), (7.0, 70.0)].map { kWh, end in
+            BEVChargeSession(date: day(1), odometer: 1_100, kWhAdded: kWh, endSoCPercent: end)
+        }
+        let sessions = [charge(0, 1_000, 30, end: 80)] + tied + [charge(2, 1_300, 40, end: 70)]
+        let expected = BEVCalculator.calculate(sessions: sessions)
+        XCTAssertEqual(expected.results[1...3].map(\.sessionID.uuidString), tied.map(\.id.uuidString).sorted())
+        for shuffled in permutations(sessions) {
+            XCTAssertEqual(BEVCalculator.calculate(sessions: shuffled), expected)
         }
     }
 

@@ -275,8 +275,11 @@ final class CSVParserTests: XCTestCase {
     }
 
     func testFormulaNeutralization() throws {
-        let unsafe = ["=1+1", "+cmd", "-1+1", "-", "@SUM(A1)", "\tx", "\rx"]
-        let safe = ["-12.50", "+5", "-.5", "-1e-7", "0", "plain", "a=b", ""]
+        let unsafe = [
+            "=1+1", "+cmd", "-1+1", "-", "@SUM(A1)", "\tx", "\rx", " =1+1", "\n=1+1", "\nplain", "\u{000B}=1+1",
+            "\u{000C}=1+1", "\u{FEFF}=1+1", "\u{00A0}@x", "\0=1+1", "' =1+1", " -5",
+        ]
+        let safe = ["-12.50", "+5", "-.5", "-1e-7", "0", "plain", "a=b", "", " plain", "'plain", " ", "'"]
         func roundTrip(_ row: [String], neutralize: Bool) throws -> [String] {
             let headers = row.indices.map { "h\($0)" }
             let text = CSVEngine.serialize(headers: headers, rows: [row], neutralizeFormulas: neutralize)
@@ -286,13 +289,24 @@ final class CSVParserTests: XCTestCase {
         XCTAssertEqual(try roundTrip(safe, neutralize: true), safe)
         XCTAssertEqual(try roundTrip(unsafe, neutralize: false), unsafe)
     }
+
+    func testQuoteFollowedByCombiningMarkIsEscaped() throws {
+        let value = "a\"\u{0301},b\""
+        let text = CSVEngine.serialize(headers: ["h", "i"], rows: [[value, "next"]])
+        XCTAssertEqual(Array(text.utf8), Array("h,i\r\n\"a\"\"\u{0301},b\"\"\",next\r\n".utf8))
+        XCTAssertEqual(try CSVEngine.parse(text).rows, [[value, "next"]])
+    }
 }
 
 // MARK: - Fuel import and export
 
 final class FuelCSVTests: XCTestCase {
-    private func importOne(_ text: String, _ preset: CSVImportPreset) throws -> CSVFuelRow {
-        let result = try CSVEngine.importFuelCSV(text, preset: preset)
+    private func importOne(
+        _ text: String, _ preset: CSVImportPreset, price: CSVPriceColumnMode = .requireExplicit, strip: Bool? = nil
+    ) throws -> CSVFuelRow {
+        let result = try CSVEngine.importFuelCSV(
+            text, preset: preset, priceColumnMode: price, stripFormulaPrefix: strip
+        )
         XCTAssertEqual(result.rowErrors, [])
         XCTAssertEqual(result.rows.count, 1)
         return try XCTUnwrap(result.rows.first)
@@ -302,7 +316,7 @@ final class FuelCSVTests: XCTestCase {
         let row = try importOne("""
         car_name,model,mpg,Odometer,miles,Gallons,price,city_percentage,fuelup_date,date_added,tags,notes,missed_fuelup,partial_fuelup,receipt
         Car,Civic,31.2,12345,310.5,10.123,$35.42,55,2025-03-04,2025-03-05,,"Shell, Main St",1,1,r1.jpg
-        """, .fuelly)
+        """, .fuelly, price: .totalCost)
         XCTAssertEqual(row, CSVFuelRow(
             date: day(2025, 3, 4), odometer: 12_345, quantity: 10.123, totalCost: Decimal(string: "35.42")!,
             isFull: false, missedPrevious: true, notes: "Shell, Main St", receiptFilename: "r1.jpg"
@@ -316,6 +330,62 @@ final class FuelCSVTests: XCTestCase {
         XCTAssertThrowsError(try CSVEngine.importFuelCSV(
             "date,odometer,gallons,city_percentage\n2025-01-01,1,1,55\n", preset: .fuelly
         ))
+    }
+
+    func testFuellyPriceColumnNeedsAnExplicitMeaning() throws {
+        func file(_ quantity: String, _ price: String) -> String {
+            "date,odometer,gallons,price\n2025-01-01,1,\(quantity),\(price)\n"
+        }
+        XCTAssertThrowsError(try CSVEngine.importFuelCSV(file("10", "3.50"), preset: .fuelly)) { error in
+            XCTAssertEqual(error as? CSVParseError, CSVParseError(
+                line: 1,
+                message: "Ambiguous 'price' column: specify priceColumnMode (.unitPrice or .totalCost) "
+                    + "or include a 'total_cost' column."
+            ))
+        }
+        for (quantity, price, total) in [
+            ("10", "3.50", "35.00"), ("10.123", "3.499", "35.42"), ("10", "$3.50", "35"), ("0.5", "2.01", "1.01"),
+        ] {
+            let row = try importOne(file(quantity, price), .fuelly, price: .unitPrice)
+            XCTAssertEqual(row.totalCost, Decimal(string: total)!, "\(quantity) × \(price)")
+        }
+        XCTAssertEqual(try importOne(file("10", "35.42"), .fuelly, price: .totalCost).totalCost, Decimal(string: "35.42")!)
+
+        // "3,499" may be a decimal comma, and 1e100 × 1e100 overflows.
+        for (quantity, price) in [("10", "\"3,499\""), ("10", "-1"), ("10", "3.5x"), ("10", "$"), ("1e100", "1e100")] {
+            let result = try CSVEngine.importFuelCSV(file(quantity, price), preset: .fuelly, priceColumnMode: .unitPrice)
+            XCTAssertEqual(result.rowErrors.map(\.line), [2], price)
+        }
+    }
+
+    func testCostColumnPrecedence() throws {
+        let text = "date,odometer,gallons,price,unit_price,total_cost\n2025-01-01,1,10,9,2,35\n2025-01-02,2,10,9,2,\n"
+            + "2025-01-03,3,10,9,,\n"
+        func costs(_ mode: CSVPriceColumnMode) throws -> ([Decimal], [CSVParseError]) {
+            let result = try CSVEngine.importFuelCSV(text, preset: .fuelly, priceColumnMode: mode)
+            return (result.rows.map(\.totalCost), result.rowErrors)
+        }
+        XCTAssertTrue(try costs(.unitPrice) == ([35, 20, 90], []))
+        XCTAssertTrue(try costs(.totalCost) == ([35, 20, 9], []))
+        XCTAssertTrue(try costs(.requireExplicit) == ([35, 20], [CSVParseError(line: 4, message: "Missing total cost.")]))
+    }
+
+    func testRoadTripTankFlagsAndUnitPrice() throws {
+        let result = try CSVEngine.importFuelCSV("""
+        Date,Odometer,Fill Amount,Price Per Unit,Full Tank,Partial Tank,Reset
+        2025-01-01,100,10,$3.50,Yes,No,No
+        2025-01-02,200,10.123,3.499,No,Yes,Yes
+        2025-01-03,300,10,3,,Yes,
+        2025-01-04,400,10,3,No,,
+        2025-01-05,500,10,3,Yes,Yes,No
+        2025-01-06,600,10,3,No,No,No
+        """, preset: .roadTrip)
+        XCTAssertEqual(result.rows.map(\.totalCost), [35, Decimal(string: "35.42")!, 30, 30])
+        XCTAssertEqual(result.rows.map(\.isFull), [true, false, false, false])
+        XCTAssertEqual(result.rows.map(\.missedPrevious), [false, true, false, false])
+        XCTAssertEqual(result.rowErrors, [6, 7].map {
+            CSVParseError(line: $0, message: "Conflicting full and partial fill values.")
+        })
     }
 
     func testRoadTripPreset() throws {
@@ -407,7 +477,8 @@ final class FuelCSVTests: XCTestCase {
     func testExportImportRoundTripIsLossless() throws {
         let notes = [
             "", "café, €5 \"deal\"", "line one\r\nline two\nthree\rfour", "=HYPERLINK(\"x\")", "'=quoted",
-            "''-5", "'plain", "-5", "- dash", "  padded  ", "\ttab", "🚗",
+            "''-5", "'plain", "-5", "'-5", "- dash", "  padded  ", "\ttab", "🚗", " =1+1", "' =1+1", "\nplain",
+            "\u{FEFF}=1+1", "\u{000B}=1+1", "\"\u{0301}",
         ]
         let rows = notes.enumerated().map { index, note in
             CSVFuelRow(
@@ -418,7 +489,7 @@ final class FuelCSVTests: XCTestCase {
                 isFull: index.isMultiple(of: 2),
                 missedPrevious: index.isMultiple(of: 3),
                 notes: note,
-                receiptFilename: index.isMultiple(of: 2) ? "-receipt \(index), a.jpg" : nil
+                receiptFilename: index.isMultiple(of: 2) ? "-receipt_\(index).jpg" : nil
             )
         } + [CSVFuelRow(date: day(2025, 1, 1), odometer: 0, quantity: 1e-7, totalCost: 0)]
 
@@ -442,8 +513,35 @@ final class FuelCSVTests: XCTestCase {
     }
 
     func testOtherPresetsKeepLeadingApostrophe() throws {
-        let row = try importOne("date,odometer,gallons,price,notes\n2025-01-01,1,1,1,'=x\n", .fuelly)
+        let row = try importOne("date,odometer,gallons,price,notes\n2025-01-01,1,1,1,'=x\n", .fuelly, price: .totalCost)
         XCTAssertEqual(row.notes, "'=x")
+    }
+
+    func testFormulaPrefixIsStrippedOnlyFromGlovebookExports() throws {
+        for note in ["'-5", "'=1+1"] {
+            let thirdParty = "date,odometer,quantity,total_cost,notes\n2025-01-01,1,1,1,\(note)\n"
+            XCTAssertEqual(try importOne(thirdParty, .generic).notes, note)
+        }
+        let thirdParty = "date,odometer,quantity,total_cost,notes\n2025-01-01,1,1,1,'=1+1\n"
+        XCTAssertEqual(try importOne(thirdParty, .generic, strip: true).notes, "=1+1")
+
+        let source = CSVFuelRow(date: day(2025, 1, 1), odometer: 1, quantity: 1, totalCost: 1, notes: "=1+1")
+        let export = CSVEngine.exportFuelCSV([source])
+        XCTAssertEqual(try importOne(export, .generic), source)
+        XCTAssertEqual(try importOne(export, .generic, strip: false).notes, "'=1+1")
+    }
+
+    func testInvalidReceiptFilenamesAreRowErrors() throws {
+        for name in ["../../etc/passwd", "sub/a.jpg", "sub\\a.jpg", "a\0.jpg", "a.png"] {
+            for preset in CSVImportPreset.allCases {
+                let result = try CSVEngine.importFuelCSV(
+                    "date,odometer,gallons,cost,receipt\n2025-01-01,1,1,1,\(name)\n2025-01-02,2,1,1, ok.jpg \n",
+                    preset: preset
+                )
+                XCTAssertEqual(result.rows.map(\.receiptFilename), ["ok.jpg"])
+                XCTAssertEqual(result.rowErrors, [CSVParseError(line: 2, message: "Invalid receipt filename: \(name).")])
+            }
+        }
     }
 }
 

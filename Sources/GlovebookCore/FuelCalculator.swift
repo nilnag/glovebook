@@ -120,9 +120,12 @@ public enum EntryValidationResult: Sendable, Equatable {
 }
 
 public struct CostSummary: Sendable, Equatable {
+    /// Spend over every valid entry, including baseline-only stops.
     public let totalSpend: Decimal
     public let validDistance: Double
-    /// `totalSpend ÷ validDistance` rounded half-up to 2 places, or `nil` without a positive distance.
+    /// Spend across measured spans ÷ `validDistance`, rounded half-up to 2 places, or `nil` without a
+    /// positive distance. The numerator is not `totalSpend`: it leaves out baseline-only stops, whose
+    /// fuel was bought before any measured distance.
     public let costPerDistance: Decimal?
 }
 
@@ -160,22 +163,25 @@ struct OdometerChain {
     }
 }
 
-/// Canonical `(date, odometer, createdAt)` order. Non-finite keys sort last, because comparing against
-/// `NaN` would otherwise scramble the valid records around it.
+/// Canonical `(date, odometer, createdAt, id)` order. The `id` makes full ties independent of input order.
+/// Non-finite keys sort last, because comparing against `NaN` would otherwise scramble the valid records
+/// around it.
 struct CanonicalSortKey: Comparable {
     let date: Double
     let odometer: Double
     let createdAt: Double
+    let id: String
 
-    init(date: Date, odometer: Double, createdAt: Date) {
+    init(date: Date, odometer: Double, createdAt: Date, id: UUID) {
         func finiteOrLast(_ value: Double) -> Double { value.isFinite ? value : .infinity }
         self.date = finiteOrLast(date.timeIntervalSinceReferenceDate)
         self.odometer = finiteOrLast(odometer)
         self.createdAt = finiteOrLast(createdAt.timeIntervalSinceReferenceDate)
+        self.id = id.uuidString
     }
 
     static func < (lhs: Self, rhs: Self) -> Bool {
-        (lhs.date, lhs.odometer, lhs.createdAt) < (rhs.date, rhs.odometer, rhs.createdAt)
+        (lhs.date, lhs.odometer, lhs.createdAt, lhs.id) < (rhs.date, rhs.odometer, rhs.createdAt, rhs.id)
     }
 }
 
@@ -295,7 +301,8 @@ public enum FuelCalculator: Sendable {
     /// Total spend over all valid entries, plus `costPerDistance` computed strictly from spend and
     /// distance across measured non-rollback, non-missed spans (excluding baseline-only stops).
     public static func calculateCostSummary(entries: [FuelFillEntry]) -> CostSummary {
-        let totalSpend = entries
+        let validEntries = canonicallySorted(entries).filter(isCalculable)
+        let totalSpend = validEntries
             .map(\.totalCost)
             .filter(UnitConversions.isFiniteNonNegative)
             .reduce(Decimal(0), +)
@@ -303,15 +310,36 @@ public enum FuelCalculator: Sendable {
         var chain = OdometerChain()
         var validDistance: Double = 0
         var measuredSpend: Decimal = 0
-        for entry in canonicallySorted(entries) where isCalculable(entry) {
+        var hasTravelledSinceBaseline = false
+        for entry in validEntries {
+            let step = chain.advance(to: entry.odometer, rollbackApproved: entry.rollbackApproved)
+            // Rollback wins over `missedPrevious`, as in `calculate`: an unapproved one never sets a baseline.
+            if step == .rollback {
+                hasTravelledSinceBaseline = false
+                chain.breakChain(at: entry.odometer, establishBaseline: entry.rollbackApproved && entry.isFull)
+                continue
+            }
             if entry.missedPrevious {
                 // Missed fill breaks the cost-per-distance chain so unlogged distance never dilutes cost/dist.
+                hasTravelledSinceBaseline = false
                 chain.breakChain(at: entry.odometer, establishBaseline: entry.isFull)
                 continue
             }
-            if case .travelled(let delta) = chain.advance(to: entry.odometer, rollbackApproved: entry.rollbackApproved) {
+
+            switch step {
+            case .rollback:
+                break // Handled above.
+            case .baseline:
+                hasTravelledSinceBaseline = false
+                // Only a full fill can start a measured chain.
+                if !entry.isFull { chain.breakChain(at: entry.odometer, establishBaseline: false) }
+            case .travelled(let delta):
+                hasTravelledSinceBaseline = true
                 validDistance += delta
-                if UnitConversions.isFiniteNonNegative(entry.totalCost) {
+                if UnitConversions.isFiniteNonNegative(entry.totalCost) { measuredSpend += entry.totalCost }
+            case .zeroDistance:
+                // Part of the same stop. Its cost counts only if this chain has distance to set it against.
+                if hasTravelledSinceBaseline, UnitConversions.isFiniteNonNegative(entry.totalCost) {
                     measuredSpend += entry.totalCost
                 }
             }
@@ -333,8 +361,8 @@ public enum FuelCalculator: Sendable {
 
     private static func canonicallySorted(_ entries: [FuelFillEntry]) -> [FuelFillEntry] {
         entries.sorted {
-            CanonicalSortKey(date: $0.date, odometer: $0.odometer, createdAt: $0.createdAt)
-                < CanonicalSortKey(date: $1.date, odometer: $1.odometer, createdAt: $1.createdAt)
+            CanonicalSortKey(date: $0.date, odometer: $0.odometer, createdAt: $0.createdAt, id: $0.id)
+                < CanonicalSortKey(date: $1.date, odometer: $1.odometer, createdAt: $1.createdAt, id: $1.id)
         }
     }
 

@@ -30,7 +30,7 @@ final class BackupPackageTests: XCTestCase {
         XCTAssertEqual(manifest.formatVersion, 1)
         XCTAssertEqual(manifest.exportedAt, exportedAt)
 
-        let restored = Codec.applyRestore(existing: BackupPayload(), incoming: decoded, strategy: .mergeByRecordID)
+        let restored = try Codec.applyRestore(existing: BackupPayload(), incoming: decoded, strategy: .mergeByRecordID)
         XCTAssertEqual(restored.vehicles, original.vehicles)
         XCTAssertEqual(restored.fuelEntries, original.fuelEntries)
         XCTAssertEqual(restored.serviceEntries, original.serviceEntries)
@@ -321,9 +321,35 @@ final class BackupPackageTests: XCTestCase {
         XCTAssertTrue(csv.contains("fuel,\(id(2).uuidString),\(id(1).uuidString),Daily,"))
     }
 
+    func testRecordsCSVNeutralizesFormulasButJSONKeepsOriginalText() throws {
+        for formula in ["=1+1", "+cmd", "-cmd", "@SUM(A1)", " =1+1", "\n+cmd", "\u{FEFF}=1+1"] {
+            let payload = BackupPayload(
+                vehicles: [VehicleSnapshot(
+                    recordID: id(1), name: formula, year: -5, make: formula, model: formula, unitPresetRaw: "usMPG",
+                    specs: GloveboxSpecs(customNotes: formula), updatedAt: baseDate
+                )],
+                fuelEntries: [makeFuel(id(2), notes: formula)],
+                serviceEntries: [ServiceEntrySnapshot(
+                    recordID: id(3), vehicleID: id(1), date: baseDate, category: .other, title: formula,
+                    shopName: formula, totalCost: 30, notes: formula, createdAt: baseDate, updatedAt: baseDate
+                )],
+                maintenanceRules: [makeRule(id(4), title: formula)]
+            )
+            let files = try Codec.encode(payload: payload, exportedAt: exportedAt).files
+            let csv = try CSVEngine.parse(text(files["records.csv"]))
+            let rows = csv.rows.map { Dictionary(uniqueKeysWithValues: zip(csv.headers, $0)) }
+            let columns = [["make", "model", "notes"], ["notes"], ["title", "shop_name", "notes"], ["title"]]
+            for (row, names) in zip(rows, columns) {
+                for name in names + ["vehicle_name"] { XCTAssertEqual(row[name], "'" + formula, name) }
+            }
+            XCTAssertEqual([rows[0]["year"], rows[1]["odometer"], rows[1]["total_cost"]], ["-5", "12345", "40"])
+            XCTAssertEqual(try Codec.decode(files: files).payload, payload)
+        }
+    }
+
     // MARK: Restore
 
-    func testMergeKeepsNewerRecordAndIncomingWinsTies() {
+    func testMergeKeepsNewerRecordAndIncomingWinsTies() throws {
         let older = baseDate, newer = baseDate.addingTimeInterval(0.001)
         let existing = BackupPayload(
             vehicles: [
@@ -345,17 +371,17 @@ final class BackupPackageTests: XCTestCase {
             serviceEntries: [makeService(id(20), title: "new", updatedAt: newer)],
             maintenanceRules: [makeRule(id(30), title: "ignore", updatedAt: older)]
         )
-        let merged = Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
+        let merged = try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
         XCTAssertEqual(
             merged.vehicles.map(\.name),
             ["existing newer", "incoming newer", "incoming tie", "existing only", "incoming only"]
         )
         XCTAssertEqual(merged.serviceEntries.map(\.title), ["new"])
         XCTAssertEqual(merged.maintenanceRules.map(\.title), ["keep"])
-        XCTAssertEqual(Codec.applyRestore(existing: merged, incoming: incoming, strategy: .mergeByRecordID), merged)
+        XCTAssertEqual(try Codec.applyRestore(existing: merged, incoming: incoming, strategy: .mergeByRecordID), merged)
     }
 
-    func testMergePrunesOrphanReceiptsAndPicksBlobFromWinningSide() {
+    func testMergePrunesOrphanReceiptsAndPicksBlobFromWinningSide() throws {
         let older = baseDate, newer = baseDate.addingTimeInterval(60)
         let existing = BackupPayload(
             fuelEntries: [
@@ -377,21 +403,169 @@ final class BackupPackageTests: XCTestCase {
                 "new.jpg": Data([5]), "kept.jpg": Data([6]), "shared.jpg": Data([7]), "orphan-b.jpg": Data([8]),
             ]
         )
-        let merged = Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
+        let merged = try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
         XCTAssertEqual(
             merged.receiptBlobs, ["new.jpg": Data([5]), "kept.jpg": Data([2]), "shared.jpg": Data([7])]
         )
     }
 
-    func testReplaceAllDropsOldRecordsAndOrphanReceipts() {
+    func testReplaceAllDropsOldRecordsAndOrphanReceipts() throws {
         let existing = samplePayload()
         var incoming = BackupPayload(
             vehicles: [makeVehicle(id(50))], fuelEntries: [makeFuel(id(51), receipt: "new.jpg")],
             receiptBlobs: ["new.jpg": Data([1]), "orphan.jpg": Data([2])]
         )
-        let restored = Codec.applyRestore(existing: existing, incoming: incoming, strategy: .replaceAll)
+        let restored = try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .replaceAll)
         incoming.receiptBlobs["orphan.jpg"] = nil
         XCTAssertEqual(restored, incoming)
+    }
+
+    // MARK: Merge receipt collisions
+
+    func testMergeKeepsBothImagesWhenDistinctRecordsShareAReceiptName() throws {
+        let fuel = makeFuel(id(3), receipt: "scan.jpg"), service = makeService(id(3), receipt: "scan.jpg")
+        let vehicles = [makeVehicle(id(1))]
+        let existing = BackupPayload(
+            vehicles: vehicles, fuelEntries: [makeFuel(id(2), receipt: "scan.jpg")], receiptBlobs: ["scan.jpg": Data([1])]
+        )
+        let renamed = "scan-\(Codec.sha256Hex(Data([2])).prefix(8)).jpg"
+        for incoming in [
+            BackupPayload(vehicles: vehicles, fuelEntries: [fuel], receiptBlobs: ["scan.jpg": Data([2])]),
+            BackupPayload(vehicles: vehicles, serviceEntries: [service], receiptBlobs: ["scan.jpg": Data([2])]),
+        ] {
+            let merged = try mergeTwice(existing, incoming)
+            XCTAssertEqual(merged.receiptBlobs, ["scan.jpg": Data([1]), renamed: Data([2])])
+            XCTAssertEqual(merged.fuelEntries[0], existing.fuelEntries[0])
+            let relinked = merged.serviceEntries.last?.receiptFilename ?? merged.fuelEntries.last?.receiptFilename
+            XCTAssertEqual(relinked, renamed)
+        }
+    }
+
+    func testMergeRenamesAreValidUniqueAndStable() throws {
+        let long = String(repeating: "a", count: 124) + ".jpg", hash = Codec.sha256Hex(Data([2])).prefix(8)
+        let first = String(repeating: "a", count: 115) + "-\(hash).jpg"
+        let second = String(repeating: "a", count: 113) + "-\(hash)-2.jpg"
+        // The first rename is already taken by another image, in a different case.
+        let taken = first.replacingOccurrences(of: "a-", with: "A-")
+        let existing = BackupPayload(
+            vehicles: [makeVehicle(id(1))],
+            fuelEntries: [makeFuel(id(2), receipt: long), makeFuel(id(3), receipt: taken)],
+            receiptBlobs: [long: Data([1]), taken: Data([3])]
+        )
+        let incoming = BackupPayload(
+            vehicles: [makeVehicle(id(1))], fuelEntries: [makeFuel(id(4), receipt: long)], receiptBlobs: [long: Data([2])]
+        )
+        let merged = try mergeTwice(existing, incoming)
+        XCTAssertEqual(merged.fuelEntries.last?.receiptFilename, second)
+        XCTAssertEqual(second.utf8.count, 128)
+        XCTAssertEqual(merged.receiptBlobs.count, 3)
+        XCTAssertEqual(merged.receiptBlobs[second], Data([2]))
+    }
+
+    func testMergeSharesIdenticalImagesIgnoringNameCase() throws {
+        for name in ["scan.jpg", "SCAN.jpg"] {
+            let merged = try mergeTwice(
+                BackupPayload(
+                    vehicles: [makeVehicle(id(1))], fuelEntries: [makeFuel(id(2), receipt: "scan.jpg")],
+                    receiptBlobs: ["scan.jpg": Data([1])]
+                ),
+                BackupPayload(
+                    vehicles: [makeVehicle(id(1))], serviceEntries: [makeService(id(3), receipt: name)],
+                    receiptBlobs: [name: Data([1])]
+                )
+            )
+            XCTAssertEqual(merged.receiptBlobs, ["scan.jpg": Data([1])])
+            XCTAssertEqual(merged.serviceEntries[0].receiptFilename, "scan.jpg")
+        }
+    }
+
+    func testIncomingRecordCannotOverwriteANewerRecordsReceipt() throws {
+        let kept = makeFuel(id(2), receipt: "kept.jpg", updatedAt: baseDate.addingTimeInterval(60))
+        let merged = try mergeTwice(
+            BackupPayload(vehicles: [makeVehicle(id(1))], fuelEntries: [kept], receiptBlobs: ["kept.jpg": Data([1])]),
+            BackupPayload(
+                vehicles: [makeVehicle(id(1))],
+                fuelEntries: [makeFuel(id(2), receipt: "kept.jpg"), makeFuel(id(3), receipt: "KEPT.jpg")],
+                receiptBlobs: ["kept.jpg": Data([8]), "KEPT.jpg": Data([9])]
+            )
+        )
+        XCTAssertEqual(merged.fuelEntries[0], kept)
+        XCTAssertEqual(merged.receiptBlobs["kept.jpg"], Data([1]))
+        XCTAssertEqual(merged.receiptBlobs[merged.fuelEntries[1].receiptFilename ?? ""], Data([9]))
+        XCTAssertEqual(merged.receiptBlobs.count, 2)
+    }
+
+    func testCaseInsensitiveDuplicateReceiptsAreRejected() throws {
+        assertEncode(
+            BackupPayload(receiptBlobs: ["a.jpg": Data([1]), "A.jpg": Data([1])]), throws: .invalidPath("a.jpg")
+        )
+        var files = try Codec.encode(payload: BackupPayload(receiptBlobs: ["a.jpg": Data([1])]), exportedAt: exportedAt).files
+        files["receipts/A.jpg"] = Data([2])
+        try editManifest(&files) { manifest in
+            var checksums = manifest["sha256ByRelativePath"] as? [String: String] ?? [:]
+            checksums["receipts/A.jpg"] = Codec.sha256Hex(Data([2]))
+            manifest["sha256ByRelativePath"] = checksums
+            manifest["receiptCount"] = 2
+        }
+        assertDecode(files, throws: .invalidPath("a.jpg"))
+    }
+
+    // MARK: Vehicle units
+
+    func testVehicleUnitsAndRuleMonthsAreValidated() throws {
+        for (isBEV, preset, field) in [
+            (false, "us", "vehicle.unitPresetRaw"), (false, "unknown", "vehicle.unitPresetRaw"),
+            (true, "usMPG", "vehicle.isBEV"), (false, "bevMiles", "vehicle.isBEV"),
+        ] {
+            let vehicle = makeVehicle(id(1), isBEV: isBEV, preset: preset)
+            assertEncode(BackupPayload(vehicles: [vehicle]), throws: .invalidValue(field))
+            let json = try JSONEncoder().encode(vehicle)
+            assertThrows(.invalidValue(field)) { try JSONDecoder().decode(VehicleSnapshot.self, from: json) }
+        }
+        func payload(months: Int) -> BackupPayload {
+            BackupPayload(
+                vehicles: [makeVehicle(id(1), isBEV: true, preset: "bevMiles")],
+                maintenanceRules: [
+                    MaintenanceRuleSnapshot(
+                        recordID: id(2), vehicleID: id(1), title: "Oil", intervalMonths: months, updatedAt: baseDate
+                    ),
+                ]
+            )
+        }
+        XCTAssertNoThrow(try Codec.encode(payload: payload(months: 1_200), exportedAt: exportedAt))
+        assertEncode(payload(months: 1_201), throws: .invalidValue("maintenanceRule intervalMonths out of 1...1200"))
+    }
+
+    func testMergeRefusesToMixReadingsInDifferentUnits() throws {
+        func vehicle(_ preset: UnitPreset, newer: Bool = false) -> BackupPayload {
+            BackupPayload(vehicles: [
+                makeVehicle(id(1), preset: preset.rawValue, updatedAt: baseDate.addingTimeInterval(newer ? 60 : 0)),
+            ])
+        }
+        var readings = [BackupPayload](repeating: vehicle(.usMPG), count: 3)
+        readings[0].fuelEntries = [makeFuel(id(2))]
+        readings[1].serviceEntries = [makeService(id(3), odometer: 100)]
+        readings[2].maintenanceRules = [makeRule(id(4), distance: 5_000)]
+        let metric = vehicle(.metricLPer100km, newer: true)
+        for old in readings {
+            // The losing side can be either the existing or the incoming payload.
+            for (existing, incoming) in [(old, metric), (metric, old)] {
+                assertThrows(.incompatibleVehicleUnits(id(1))) {
+                    try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
+                }
+                XCTAssertEqual(
+                    try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .replaceAll), incoming
+                )
+            }
+        }
+        // Records without a distance or quantity are safe, and so are presets that share units.
+        var unitless = vehicle(.usMPG)
+        unitless.serviceEntries = [makeService(id(3))]
+        unitless.maintenanceRules = [makeRule(id(4))]
+        XCTAssertEqual(try mergeTwice(unitless, metric).vehicles, metric.vehicles)
+        var compatible = vehicle(.metricKmPerLiter)
+        compatible.fuelEntries = [makeFuel(id(2))]
+        XCTAssertEqual(try mergeTwice(compatible, metric).fuelEntries, compatible.fuelEntries)
     }
 
     // MARK: Fixtures
@@ -410,7 +584,7 @@ final class BackupPackageTests: XCTestCase {
             vehicles: [
                 VehicleSnapshot(
                     recordID: id(1), name: "Daily, \"Blue\" 🚙", year: 2019, make: "Honda", model: "Fit",
-                    unitPresetRaw: "us",
+                    unitPresetRaw: UnitPreset.usMPG.rawValue,
                     specs: GloveboxSpecs(oilViscosity: "0W-20", tirePSIFront: "33", licensePlate: "ABC123", vin: "VIN1"),
                     updatedAt: exportedAt
                 ),
@@ -427,8 +601,11 @@ final class BackupPackageTests: XCTestCase {
         )
     }
 
-    private func makeVehicle(_ id: UUID, name: String = "Daily", updatedAt: Date? = nil) -> VehicleSnapshot {
-        VehicleSnapshot(recordID: id, name: name, unitPresetRaw: "us", updatedAt: updatedAt ?? baseDate)
+    private func makeVehicle(
+        _ id: UUID, name: String = "Daily", isBEV: Bool = false, preset: String = UnitPreset.usMPG.rawValue,
+        updatedAt: Date? = nil
+    ) -> VehicleSnapshot {
+        VehicleSnapshot(recordID: id, name: name, isBEV: isBEV, unitPresetRaw: preset, updatedAt: updatedAt ?? baseDate)
     }
 
     private func makeFuel(
@@ -515,6 +692,15 @@ final class BackupPackageTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Merges, then checks that the result survives a package round trip and that merging again changes nothing.
+    private func mergeTwice(_ existing: BackupPayload, _ incoming: BackupPayload) throws -> BackupPayload {
+        let merged = try Codec.applyRestore(existing: existing, incoming: incoming, strategy: .mergeByRecordID)
+        let package = try Codec.encode(payload: merged, exportedAt: exportedAt)
+        XCTAssertEqual(try Codec.decode(files: package.files).payload, merged)
+        XCTAssertEqual(try Codec.applyRestore(existing: merged, incoming: incoming, strategy: .mergeByRecordID), merged)
+        return merged
+    }
 
     private func text(_ data: Data?) -> String { String(decoding: data ?? Data(), as: UTF8.self) }
 

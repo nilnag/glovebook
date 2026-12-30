@@ -96,7 +96,7 @@ public struct ReminderEvaluation: Sendable, Equatable {
 /// Combines time and distance intervals; whichever is more urgent sets the status.
 public enum MaintenanceReminderEvaluator: Sendable {
     /// Longest accepted time interval (100 years). Longer values are treated as invalid input.
-    private static let maximumIntervalMonths = 1_200
+    public static let maximumIntervalMonths = 1_200
 
     /// A part of the rule that is missing or invalid is ignored. With no usable part, status is `.ok`.
     public static func evaluate(

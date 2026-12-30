@@ -96,7 +96,7 @@ public struct BEVSessionResult: Sendable, Equatable {
 }
 
 public struct BEVSummary: Sendable, Equatable {
-    /// One result per session, in canonical `(date, odometer, createdAt)` order.
+    /// One result per session, in canonical `(date, odometer, createdAt, id)` order.
     public let results: [BEVSessionResult]
     /// Cost and energy of every valid session, including the first.
     public let totalChargingCost: Decimal
@@ -133,8 +133,8 @@ public enum BEVCalculator: Sendable {
         socMatchTolerancePercent: Double = 2.0
     ) -> BEVSummary {
         let sorted = sessions.sorted {
-            CanonicalSortKey(date: $0.date, odometer: $0.odometer, createdAt: $0.createdAt)
-                < CanonicalSortKey(date: $1.date, odometer: $1.odometer, createdAt: $1.createdAt)
+            CanonicalSortKey(date: $0.date, odometer: $0.odometer, createdAt: $0.createdAt, id: $0.id)
+                < CanonicalSortKey(date: $1.date, odometer: $1.odometer, createdAt: $1.createdAt, id: $1.id)
         }
 
         func efficiency(_ distance: Double, _ kWh: Double) -> Double? {
@@ -154,6 +154,23 @@ public enum BEVCalculator: Sendable {
         var exactDistance: Double = 0
         var exactKWh: Double = 0
 
+        /// Matches `anchor` to the earliest anchor at a lower odometer, which gives the longest span, and adds
+        /// that span to the exact totals. Matching clears older anchors, so spans never overlap.
+        func closeMatchedSpan(at anchor: Anchor) -> (distance: Double, kWh: Double)? {
+            guard let start = anchors.first(where: {
+                $0.odometer < anchor.odometer
+                    && abs($0.endSoC - anchor.endSoC) <= socMatchTolerancePercent + 1e-9
+            }) else { return nil }
+            let span = (
+                distance: anchor.odometer - start.odometer,
+                kWh: anchor.cumulativeKWh - start.cumulativeKWh
+            )
+            exactDistance += span.distance
+            exactKWh += span.kWh
+            anchors = [anchor]
+            return span
+        }
+
         for session in sorted {
             func record(
                 _ note: BEVSessionNote,
@@ -168,6 +185,15 @@ public enum BEVCalculator: Sendable {
                     efficiencyKind: efficiency == nil ? nil : kind,
                     note: note
                 ))
+            }
+
+            func recordMatch(_ span: (distance: Double, kWh: Double)) {
+                record(
+                    .matchedSoCSpan,
+                    distance: span.distance,
+                    efficiency: efficiency(span.distance, span.kWh),
+                    kind: .exactMatchedSoC
+                )
             }
 
             guard session.isCalculable else {
@@ -197,30 +223,21 @@ public enum BEVCalculator: Sendable {
             case .zeroDistance:
                 // Part of the same stop. Its energy counts only if this chain has distance to set it against.
                 if hasTravelledSinceBaseline { rollingKWh += session.kWhAdded }
-                if let anchor { anchors.append(anchor) }
-                record(.zeroDistance, distance: 0)
+                // It can also top the battery back up to a matching level and close an earlier span.
+                if let span = anchor.flatMap(closeMatchedSpan) {
+                    recordMatch(span)
+                } else {
+                    if let anchor { anchors.append(anchor) }
+                    record(.zeroDistance, distance: 0)
+                }
 
             case .travelled(let delta):
                 hasTravelledSinceBaseline = true
                 totalDistance += delta
                 rollingKWh += session.kWhAdded
 
-                // The earliest match gives the longest span. Matching clears older anchors, so spans never overlap.
-                if let anchor, let start = anchors.first(where: {
-                    $0.odometer < anchor.odometer
-                        && abs($0.endSoC - anchor.endSoC) <= socMatchTolerancePercent + 1e-9
-                }) {
-                    let spanDistance = anchor.odometer - start.odometer
-                    let spanKWh = anchor.cumulativeKWh - start.cumulativeKWh
-                    exactDistance += spanDistance
-                    exactKWh += spanKWh
-                    anchors = [anchor]
-                    record(
-                        .matchedSoCSpan,
-                        distance: spanDistance,
-                        efficiency: efficiency(spanDistance, spanKWh),
-                        kind: .exactMatchedSoC
-                    )
+                if let span = anchor.flatMap(closeMatchedSpan) {
+                    recordMatch(span)
                 } else {
                     if let anchor { anchors.append(anchor) }
                     record(
