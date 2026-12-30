@@ -391,15 +391,19 @@ public enum BackupPackageCodec: Sendable {
             for old in existing.vehicles {
                 guard let new = incomingVehicles[old.recordID] else { continue }
                 let (oldUnits, newUnits) = (try old.unitPreset(), try new.unitPreset())
-                if oldUnits.distanceUnit == newUnits.distanceUnit, oldUnits.quantityUnit == newUnits.quantityUnit,
-                   old.isBEV == new.isBEV { continue }
+                // Odometers and service intervals depend only on the distance unit. Fuel also needs its quantity unit.
+                let distanceChanged = oldUnits.distanceUnit != newUnits.distanceUnit
+                let fuelUnitsChanged = distanceChanged || oldUnits.quantityUnit != newUnits.quantityUnit
+                    || old.isBEV != new.isBEV
                 let (id, losing) = (old.recordID, !vehicles.incomingIDs.contains(old.recordID))
-                let mixesUnits = fuel.contains(fromIncoming: losing) { $0.vehicleID == id }
-                    || service.contains(fromIncoming: losing) { $0.vehicleID == id && $0.odometer != nil }
-                    || rules.contains(fromIncoming: losing) {
-                        $0.vehicleID == id && ($0.intervalDistance ?? $0.lastServiceOdometer) != nil
-                    }
-                if mixesUnits { throw BackupValidationError.incompatibleVehicleUnits(id) }
+                let mixesFuel = fuelUnitsChanged && fuel.contains(fromIncoming: losing) { $0.vehicleID == id }
+                let mixesDistance = distanceChanged && (
+                    service.contains(fromIncoming: losing) { $0.vehicleID == id && $0.odometer != nil }
+                        || rules.contains(fromIncoming: losing) {
+                            $0.vehicleID == id && ($0.intervalDistance ?? $0.lastServiceOdometer) != nil
+                        }
+                )
+                if mixesFuel || mixesDistance { throw BackupValidationError.incompatibleVehicleUnits(id) }
             }
 
             // Existing records claim their names first, so an incoming record can never replace their images.

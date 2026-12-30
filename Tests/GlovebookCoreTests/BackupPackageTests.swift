@@ -568,6 +568,39 @@ final class BackupPackageTests: XCTestCase {
         XCTAssertEqual(try mergeTwice(compatible, metric).fuelEntries, compatible.fuelEntries)
     }
 
+    func testMergeChecksOnlyTheUnitsEachRecordUses() throws {
+        // Both presets use miles, but one buys US gallons and the other liters.
+        let presets: [(UnitPreset, UnitPreset)] = [(.usMPG, .ukImperialMPG), (.ukImperialMPG, .usMPG)]
+        for (oldPreset, newPreset) in presets {
+            let newer = BackupPayload(vehicles: [
+                makeVehicle(id(1), preset: newPreset.rawValue, updatedAt: baseDate.addingTimeInterval(60)),
+            ])
+            var old = BackupPayload(vehicles: [makeVehicle(id(1), preset: oldPreset.rawValue)])
+            old.serviceEntries = [makeService(id(3), odometer: 123)]
+            old.maintenanceRules = [
+                makeRule(id(4), distance: 5_000),
+                MaintenanceRuleSnapshot(
+                    recordID: id(5), vehicleID: id(1), title: "Tires", lastServiceOdometer: 123, updatedAt: baseDate
+                ),
+            ]
+            var withFuel = old
+            withFuel.fuelEntries = [makeFuel(id(2))]
+            for oldIsExisting in [true, false] {
+                func merge(_ old: BackupPayload) throws -> BackupPayload {
+                    try Codec.applyRestore(
+                        existing: oldIsExisting ? old : newer, incoming: oldIsExisting ? newer : old,
+                        strategy: .mergeByRecordID
+                    )
+                }
+                let merged = try merge(old)
+                XCTAssertEqual(merged.vehicles, newer.vehicles)
+                XCTAssertEqual(merged.serviceEntries, old.serviceEntries)
+                XCTAssertEqual(merged.maintenanceRules, old.maintenanceRules)
+                assertThrows(.incompatibleVehicleUnits(id(1))) { try merge(withFuel) }
+            }
+        }
+    }
+
     // MARK: Fixtures
 
     private let invalidReceiptNames = [

@@ -2,6 +2,8 @@ from collections.abc import Iterator
 from pathlib import Path
 import plistlib
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -147,42 +149,51 @@ def _regex_end(source: str, start: int, hashes: int) -> int | None:
     limit = n if hashes and not source[start:line_end].strip() else line_end
     if not hashes and (start >= limit or source[start] in " \t"):
         return None
-    in_class = False
+    class_depth = 0
     depth = 0
-    escape_end = -1
+    in_comment = False
     i = start
     while i < limit:
         ch = source[i]
         if ch == "\\":
             i += 2
-            escape_end = i
             continue
-        if source.startswith(close, i) and not in_class:
-            # Swift reads `(/, /)` and `f(/) + g(/)` as operators, not as regex literals.
-            if not hashes and source[i - 1] in " \t" and i != escape_end:
+        if source.startswith(close, i):
+            # Swift allows a space before a bare `/` only right after a backslash, even in `\\ /`.
+            escaped_space = source[i - 1] == " " and i - 2 >= start and source[i - 2] == "\\"
+            if not hashes and source[i - 1] in " \t" and not escaped_space:
                 return None
             return i + len(close)
+        # Swift gives `\Q...\E` no special treatment here. Skipping it would hide code between two uses of
+        # `f(/, \Q.a)`, where `/` is an operator and `\Q.a` is a key path.
         if not hashes:
-            if in_class:
-                in_class = ch != "]"
+            if in_comment:
+                in_comment = ch != ")"
             elif ch == "[":
-                in_class = True
+                class_depth += 1
+            elif class_depth:
+                class_depth -= ch == "]"
+            elif source.startswith("(?#", i):
+                in_comment = True
             elif ch == "(":
                 depth += 1
             elif ch == ")":
                 depth -= 1
-                if depth < 0:
+                # Swift reads `f(/) + g(/)` as operators, but a `/` before one of these can only start a regex.
+                if depth < 0 and source[start] not in "];:}":
                     return None
         i += 1
     return None
 
 
-def _strip_swift_comments_and_strings(source: str) -> str:
+def _strip_swift_comments_and_strings(source: str, regexes: list[str] | None = None) -> str:
     """Strip Swift // line comments, nested /* */ block comments, string literals, and regex literals.
 
     Comments and literal text are replaced with whitespace (preserving newlines).
     Code inside string interpolations (\\(...) and \\#(...)) is preserved for scanning.
+    Each regex literal is added to `regexes`, so tests can compare them with the Swift compiler's own list.
     """
+    regexes = [] if regexes is None else regexes
     out: list[str] = []
     stack: list[tuple[str, int, bool]] = [("code", 0, False)]
     boundary = (0, False)
@@ -221,6 +232,7 @@ def _strip_swift_comments_and_strings(source: str) -> str:
             if ch == "/" and _bare_regex_may_start(out, boundary):
                 end = _regex_end(source, i + 1, 0)
                 if end is not None:
+                    regexes.append(source[i:end])
                     out.append(" ")
                     boundary = (len(out), True)
                     i = end
@@ -235,6 +247,7 @@ def _strip_swift_comments_and_strings(source: str) -> str:
                 if j < n and source[j] == "/":
                     end = _regex_end(source, j + 1, hashes)
                     if end is not None:
+                        regexes.append(source[i:end])
                         out.extend(c if c == "\n" else " " for c in source[i:end])
                         boundary = (len(out), True)
                         i = end
@@ -416,7 +429,36 @@ def _scan_swift_source(path_label: str, source: str) -> list[str]:
     return violations
 
 
+def _swift_parse(*args: str, source: str | None = None) -> tuple[list[str], set[str]]:
+    """Return the imports and regex literals that Swift 6's own parser finds in one file.
+
+    Raises AssertionError if `swiftc` is missing, rejects the code, or prints no syntax tree.
+    """
+    if shutil.which("swiftc") is None:
+        raise AssertionError("swiftc is required to check the scanner against the Swift 6 parser")
+    result = subprocess.run(
+        ["swiftc", "-swift-version", "6", "-dump-parse", *args],
+        input=source, capture_output=True, encoding="utf-8", timeout=120,
+    )
+    # The tree goes to stdout or stderr, depending on the toolchain and the number of files.
+    tree = f"{result.stdout}\n{result.stderr}"
+    if result.returncode != 0 or "(source_file " not in tree:
+        raise AssertionError(f"swiftc could not parse {args} {source!r}:\n{result.stderr[-2000:]}")
+    imports = re.findall(r'\(import_decl [^\n]*?module="([^"]*)"', tree)
+    if len(imports) != tree.count("(import_decl "):
+        raise AssertionError("Unknown import_decl format in the swiftc output")
+    texts = re.findall(r'regex_literal_expr [^\n]*?text="((?:[^"\\]|\\.)*)"', tree)
+    return imports, {re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), text) for text in texts}
+
+
 class HygieneTests(unittest.TestCase):
+    # Valid Swift 6 regex literals. Each holds a quote or comment marker that could swallow the code after it.
+    REGEX_PROBES = (
+        '#/"""/#', '/"""/', "#/ /* /#", "#/ // /#", "#/https:///#", '/[\\/]"""/', '##/"/#"""/##', '#/a\\/#"""/#',
+        '#/\n  """ /*\n/#', '/\\/"""/', '/("""|a)/', '/"""\\ /', '/[)]"""/', '/"""\\\\ /', '/[[:alpha:])]"""/',
+        '/[[a])]"""/', '/(?#[)"""/', '/\\Q[\\E"""/', '/[a\\]]"""/', '/]\\Q)"""/',
+    )
+
     def _assert_clean(self, files, scan) -> None:
         self.assertGreater(len(files), 0, "Expected Swift source files to scan")
         violations: list[str] = []
@@ -732,26 +774,58 @@ class HygieneTests(unittest.TestCase):
         )
 
     def test_regex_literals_cannot_hide_code(self) -> None:
-        # Each literal holds a quote or comment marker that would otherwise swallow the code after it.
-        for literal in (
-            '#/"""/#', '/"""/', "#/ /* /#", "#/ // /#", "#/https:///#", '/[/]"""/', '##/"/#"""/##', '#/a\\/#"""/#',
-            '#/\n  """ /*\n/#', '/\\/"""/', '/("""|a)/', '/"""\\ /', '/[)]"""/',
-        ):
+        for literal in self.REGEX_PROBES:
             for prefix in (
                 "let r = ", "let r = try? ", "let r = on ? x : ", "return ", "f(", "f(a, ", "{ x in ", "a.b()\n",
                 "a = !", "let s = \"\"; let r = ", "let r = on ? ",
             ):
                 for separator in ("\n", "; "):
-                    sample = f"{prefix}{literal}{separator}nonisolated(unsafe) var x = 1\n"
+                    sample = f"{prefix}{literal}{separator}import CoreLocation\nnonisolated(unsafe) var x = 1\n"
                     self.assertTrue(_scan_swift_source("Regex.swift", sample), f"Hidden by: {sample!r}")
+                    self.assertTrue(_scan_app_imports("Regex.swift", sample), f"Hidden by: {sample!r}")
                     self.assertEqual(_strip_swift_comments_and_strings(sample).count("\n"), sample.count("\n"))
         safe = 'let r = /value(forKey: "x")/\nlet s = #/URLSession/#\nlet t = #/\nURLRequest\n/#\n'
         self.assertEqual(_scan_swift_source("Safe.swift", safe), [])
 
+    def test_scanner_agrees_with_the_swift_6_parser_on_probes(self) -> None:
+        code = "import CoreLocation\nnonisolated(unsafe) var x = 1\n"
+        samples = [(f"let r = {literal}\n{code}", {literal}) for literal in self.REGEX_PROBES]
+        samples += [
+            ("f(/x\\\\ /)\n" + code, {"/x\\\\ /"}),
+            ("f(/, \\Q.a); nonisolated(unsafe) var y = 1; f(/, \\Q.a)\n" + code, set()),
+            ("f(/) + g(/)\n" + code, set()),
+        ]
+        for sample, expected in samples:
+            with self.subTest(sample=sample):
+                found: list[str] = []
+                stripped = _strip_swift_comments_and_strings(sample, found)
+                self.assertEqual(_swift_parse("-", source=sample), (["CoreLocation"], expected))
+                self.assertEqual(set(found), expected)
+                self.assertEqual(stripped.count("nonisolated(unsafe)"), sample.count("nonisolated(unsafe)"))
+                self.assertTrue(_scan_app_imports("Probe.swift", sample))
+
+    def test_sources_match_the_swift_6_parser(self) -> None:
+        paths = sorted(SOURCES_DIR.rglob("*.swift"))
+        self.assertTrue(any(GLOVEBOOK_CORE_DIR in path.parents for path in paths), "Expected GlovebookCore sources")
+        self.assertTrue(any(GLOVEBOOK_CORE_DIR not in path.parents for path in paths), "Expected app sources")
+        for path in paths:
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                imports, regexes = _swift_parse(str(path))
+                allowed = ALLOWED_CORE_IMPORTS if GLOVEBOOK_CORE_DIR in path.parents else ALLOWED_APP_IMPORTS
+                self.assertEqual(set(imports) - allowed, set(), "Import not allowed")
+                source = path.read_text(encoding="utf-8")
+                found: list[str] = []
+                _strip_swift_comments_and_strings(source, found)
+                self.assertEqual(regexes - set(found), set(), "The scanner missed a regex literal")
+                # Swift leaves inactive `#if` branches out of its tree, so extra matches are normal there.
+                if "#if" not in source:
+                    self.assertEqual(set(found) - regexes, set(), "The scanner took code for a regex literal")
+
     def test_division_and_operators_are_not_regex_literals(self) -> None:
         for sample in (
             "a / b / c", "a/b/c", "(a)/b/c", "a[0]/b/c", "4/b/c", "a!/b/c", "self/b/c", "x.in/b/c", "`in`/b/c",
-            "a /b/c", "f(/, /)", "f(/) + g(/)", "x /= b; y /= c", "a /* c */ / b / c", "f(/x\\\\ /)", "let q = a /\n  b / c",
+            "a /b/c", "f(/, /)", "f(/) + g(/)", "x /= b; y /= c", "a /* c */ / b / c", "f(/x /)",
+            "f(/, \\Q.a); g(/, \\Q.a)", "let q = a /\n  b / c",
         ):
             stripped = _strip_swift_comments_and_strings(sample)
             self.assertEqual(stripped.replace(" ", ""), sample.replace("/* c */", "").replace(" ", ""))
