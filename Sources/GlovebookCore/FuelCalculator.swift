@@ -314,7 +314,8 @@ public enum FuelCalculator: Sendable {
     }
 
     /// Total spend over all valid entries, plus `costPerDistance` computed strictly from spend and
-    /// distance across measured non-rollback, non-missed spans (excluding baseline-only stops).
+    /// distance across closed full-to-full measured spans (holding partial fills pending until the next
+    /// full fill and dropping pending partial spend/distance across missed fills or odometer rollbacks).
     public static func calculateCostSummary(entries: [FuelFillEntry]) -> CostSummary {
         let validEntries = canonicallySorted(entries).filter(isCalculable)
         let totalSpend = validEntries
@@ -322,41 +323,72 @@ public enum FuelCalculator: Sendable {
             .filter(UnitConversions.isFiniteNonNegative)
             .reduce(Decimal(0), +)
 
-        var chain = OdometerChain()
+        var lastFullOdo: Double?
+        var previousOdo: Double?
         var validDistance: Double = 0
         var measuredSpend: Decimal = 0
-        var hasTravelledSinceBaseline = false
+        var pendingDistance: Double = 0
+        var pendingSpend: Decimal = 0
+        var hasClosedSpanInChain = false
+
         for entry in validEntries {
-            let step = chain.advance(to: entry.odometer, rollbackApproved: entry.rollbackApproved)
+            let entryCost = UnitConversions.isFiniteNonNegative(entry.totalCost) ? entry.totalCost : 0
+
             // Rollback wins over `missedPrevious`, as in `calculate`: an unapproved one never sets a baseline.
-            if step == .rollback {
-                hasTravelledSinceBaseline = false
-                chain.breakChain(at: entry.odometer, establishBaseline: entry.rollbackApproved && entry.isFull)
-                continue
-            }
-            if entry.missedPrevious {
-                // Missed fill breaks the cost-per-distance chain so unlogged distance never dilutes cost/dist.
-                hasTravelledSinceBaseline = false
-                chain.breakChain(at: entry.odometer, establishBaseline: entry.isFull)
+            if let prev = previousOdo, entry.odometer < prev {
+                pendingDistance = 0
+                pendingSpend = 0
+                hasClosedSpanInChain = false
+                lastFullOdo = (entry.rollbackApproved && entry.isFull) ? entry.odometer : nil
+                previousOdo = entry.odometer
                 continue
             }
 
-            switch step {
-            case .rollback:
-                break // Handled above.
-            case .baseline:
-                hasTravelledSinceBaseline = false
-                // Only a full fill can start a measured chain.
-                if !entry.isFull { chain.breakChain(at: entry.odometer, establishBaseline: false) }
-            case .travelled(let delta):
-                hasTravelledSinceBaseline = true
-                validDistance += delta
-                if UnitConversions.isFiniteNonNegative(entry.totalCost) { measuredSpend += entry.totalCost }
-            case .zeroDistance:
-                // Part of the same stop. Its cost counts only if this chain has distance to set it against.
-                if hasTravelledSinceBaseline, UnitConversions.isFiniteNonNegative(entry.totalCost) {
-                    measuredSpend += entry.totalCost
+            previousOdo = entry.odometer
+
+            if entry.missedPrevious {
+                // Missed fill breaks the cost-per-distance chain and drops any unclosed partial spend/distance.
+                pendingDistance = 0
+                pendingSpend = 0
+                hasClosedSpanInChain = false
+                lastFullOdo = entry.isFull ? entry.odometer : nil
+                continue
+            }
+
+            if !entry.isFull {
+                if let baseline = lastFullOdo, entry.odometer > baseline || hasClosedSpanInChain {
+                    pendingDistance = entry.odometer - baseline
+                    pendingSpend += entryCost
                 }
+                continue
+            }
+
+            guard let baseline = lastFullOdo else {
+                lastFullOdo = entry.odometer
+                pendingDistance = 0
+                pendingSpend = 0
+                hasClosedSpanInChain = false
+                continue
+            }
+
+            let delta = entry.odometer - baseline
+            lastFullOdo = entry.odometer
+
+            if delta > 0 {
+                pendingDistance = delta
+                validDistance += pendingDistance
+                measuredSpend += pendingSpend + entryCost
+                pendingDistance = 0
+                pendingSpend = 0
+                hasClosedSpanInChain = true
+            } else if hasClosedSpanInChain {
+                // Part of the same stop: counts only if this chain already has closed measured distance.
+                measuredSpend += pendingSpend + entryCost
+                pendingDistance = 0
+                pendingSpend = 0
+            } else {
+                pendingDistance = 0
+                pendingSpend = 0
             }
         }
 

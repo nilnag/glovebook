@@ -135,17 +135,31 @@ struct CSVImportSheet: View {
     @ViewBuilder private func previewSections(_ staged: StagedCSVImport) -> some View {
         let units = vehicle.preset
         Section {
-            LabeledContent("File", value: staged.sourceFilename)
-            LabeledContent("Target vehicle", value: staged.vehicleName)
-            LabeledContent("Units (not converted)", value: "\(units.distanceUnit.symbol), \(units.quantityUnit.symbol)")
+            LabeledContent("File") {
+                Text(staged.sourceFilename).foregroundStyle(GarageTheme.muted)
+            }
+            LabeledContent("Target vehicle") {
+                Text(staged.vehicleName).foregroundStyle(GarageTheme.muted)
+            }
+            LabeledContent("Units (not converted)") {
+                Text("\(units.distanceUnit.symbol), \(units.quantityUnit.symbol)")
+                    .foregroundStyle(GarageTheme.muted)
+            }
             LabeledContent("Valid rows ready") {
-                Text("\(staged.validRows.count)").monospacedDigit().fontWeight(.semibold)
+                Text("\(staged.validRows.count)")
+                    .monospacedDigit()
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
             }
             LabeledContent("Duplicates skipped") {
-                Text("\(staged.duplicateCount)").monospacedDigit()
+                Text("\(staged.duplicateCount)")
+                    .monospacedDigit()
+                    .foregroundStyle(GarageTheme.muted)
             }
             LabeledContent("Rejected rows") {
-                Text("\(staged.rowErrors.count)").monospacedDigit()
+                Text("\(staged.rowErrors.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(GarageTheme.muted)
             }
         } header: {
             Text("Staged Preview")
@@ -205,7 +219,9 @@ struct CSVImportSheet: View {
         if staged.unresolvedReceiptCount > 0 {
             Section {
                 LabeledContent("Receipt photos not on device") {
-                    Text("\(staged.unresolvedReceiptCount)").monospacedDigit()
+                    Text("\(staged.unresolvedReceiptCount)")
+                        .monospacedDigit()
+                        .foregroundStyle(GarageTheme.muted)
                 }
             } footer: {
                 Text("The CSV names these photos, which are not on this device. Valid rows will keep the photo names so a backup can supply them later.")

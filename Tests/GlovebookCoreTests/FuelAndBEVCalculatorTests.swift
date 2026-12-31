@@ -440,6 +440,154 @@ final class FuelEngineTests: XCTestCase {
         XCTAssertEqual(summary, CostSummary(totalSpend: 60, validDistance: 100, costPerDistance: dec("0.20")))
     }
 
+    func testCostSummaryHoldsTrailingPartialFillPendingUntilNextFullFill() {
+        // Two closed full-fill spans at $0.12/mi ($36 / 300 mi each), followed by a $28 partial 100 mi later.
+        // The trailing partial must NOT dilute or inflate validDistance or costPerDistance before a full fill closes it.
+        let baseSpans = [
+            fill(0, 1_000, 10, cost: dec("36.00")),
+            fill(1, 1_300, 10, cost: dec("36.00")),
+            fill(2, 1_600, 10, cost: dec("36.00")),
+        ]
+        let trailingPartial = baseSpans + [
+            fill(3, 1_700, 7, cost: dec("28.00"), full: false),
+        ]
+        let summary = FuelCalculator.calculateCostSummary(entries: trailingPartial)
+        XCTAssertEqual(summary.totalSpend, dec("136.00"))
+        XCTAssertEqual(summary.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(summary.costPerDistance, dec("0.12"))
+        XCTAssertEqual(summary.exactCostPerDistance, dec("0.12"))
+
+        // Adding a second trailing partial still holds both pending.
+        let twoTrailingPartials = trailingPartial + [
+            fill(4, 1_750, 4, cost: dec("14.00"), full: false),
+        ]
+        let stillPending = FuelCalculator.calculateCostSummary(entries: twoTrailingPartials)
+        XCTAssertEqual(stillPending.totalSpend, dec("150.00"))
+        XCTAssertEqual(stillPending.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(stillPending.costPerDistance, dec("0.12"))
+        XCTAssertEqual(stillPending.exactCostPerDistance, dec("0.12"))
+
+        // Closing the span at mile 1,800 ($28 + $8 = $36 over 200 mi = $0.18/mi) flushes pending cost and distance:
+        // ($36 + $36 + $36) / 800 = $108 / 800 = $0.135 exact -> $0.14 display.
+        let closed = FuelCalculator.calculateCostSummary(
+            entries: trailingPartial + [fill(4, 1_800, 3, cost: dec("8.00"), full: true)]
+        )
+        XCTAssertEqual(closed.totalSpend, dec("144.00"))
+        XCTAssertEqual(closed.validDistance, 800, accuracy: 1e-9)
+        XCTAssertEqual(closed.exactCostPerDistance, dec("0.135"))
+        XCTAssertEqual(closed.costPerDistance, dec("0.14"))
+    }
+
+    func testCostSummaryDropsPendingPartialOnMissedFillAndOdometerRollback() {
+        // 1. Partial-then-missed (full missed break): pending $28 and 100 mi before the break are dropped.
+        let missedFull = FuelCalculator.calculateCostSummary(entries: [
+            fill(0, 1_000, 10, cost: dec("36.00")),
+            fill(1, 1_300, 10, cost: dec("36.00")),
+            fill(2, 1_400, 7, cost: dec("28.00"), full: false),
+            fill(3, 2_000, 10, cost: dec("40.00"), full: true, missed: true),
+            fill(4, 2_300, 10, cost: dec("36.00"), full: true),
+        ])
+        XCTAssertEqual(missedFull.totalSpend, dec("176.00"))
+        XCTAssertEqual(missedFull.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(missedFull.costPerDistance, dec("0.12"))
+        XCTAssertEqual(missedFull.exactCostPerDistance, dec("0.12"))
+
+        // 2. Partial-then-missed (partial missed break): clears baseline until the next full fill.
+        let missedPartial = FuelCalculator.calculateCostSummary(entries: [
+            fill(0, 1_000, 10, cost: dec("36.00")),
+            fill(1, 1_300, 10, cost: dec("36.00")),
+            fill(2, 1_400, 7, cost: dec("28.00"), full: false),
+            fill(3, 2_000, 5, cost: dec("20.00"), full: false, missed: true),
+            fill(4, 2_100, 9, cost: dec("30.00"), full: true),
+            fill(5, 2_400, 10, cost: dec("36.00"), full: true),
+        ])
+        XCTAssertEqual(missedPartial.totalSpend, dec("186.00"))
+        XCTAssertEqual(missedPartial.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(missedPartial.costPerDistance, dec("0.12"))
+        XCTAssertEqual(missedPartial.exactCostPerDistance, dec("0.12"))
+
+        // 3. Partial-then-rollback (approved full, unapproved full, and approved partial).
+        let approvedFullRollback = FuelCalculator.calculateCostSummary(entries: [
+            fill(0, 10_000, 10, cost: dec("36.00")),
+            fill(1, 10_300, 10, cost: dec("36.00")),
+            fill(2, 10_400, 7, cost: dec("28.00"), full: false),
+            fill(3, 100, 10, cost: dec("35.00"), full: true, rollback: true),
+            fill(4, 400, 10, cost: dec("36.00"), full: true),
+        ])
+        XCTAssertEqual(approvedFullRollback.totalSpend, dec("171.00"))
+        XCTAssertEqual(approvedFullRollback.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(approvedFullRollback.costPerDistance, dec("0.12"))
+        XCTAssertEqual(approvedFullRollback.exactCostPerDistance, dec("0.12"))
+
+        for (approved, full) in [(false, true), (true, false)] {
+            let rollback = FuelCalculator.calculateCostSummary(entries: [
+                fill(0, 10_000, 10, cost: dec("36.00")),
+                fill(1, 10_300, 10, cost: dec("36.00")),
+                fill(2, 10_400, 7, cost: dec("28.00"), full: false),
+                fill(3, 100, 6, cost: dec("20.00"), full: full, rollback: approved),
+                fill(4, 200, 9, cost: dec("30.00"), full: true),
+                fill(5, 500, 10, cost: dec("36.00"), full: true),
+            ])
+            XCTAssertEqual(rollback.totalSpend, dec("186.00"))
+            XCTAssertEqual(rollback.validDistance, 600, accuracy: 1e-9)
+            XCTAssertEqual(rollback.costPerDistance, dec("0.12"))
+            XCTAssertEqual(rollback.exactCostPerDistance, dec("0.12"))
+        }
+    }
+
+    func testCostSummaryZeroDistancePartialAndFullStops() {
+        func stop(_ dayOffset: Double, _ odometer: Double, _ cost: Decimal, full: Bool, created: Double) -> FuelFillEntry {
+            FuelFillEntry(
+                date: day(dayOffset), odometer: odometer, quantity: 5, totalCost: cost, isFull: full, createdAt: day(created)
+            )
+        }
+
+        // Trailing zero-distance partial after a closed span stays pending until a full fill closes it.
+        let closedPlusZeroPartial = [
+            stop(0, 1_000, 40, full: true, created: 0),
+            stop(1, 1_100, 20, full: true, created: 1),
+            stop(1, 1_100, 15, full: false, created: 1.1),
+        ]
+        let pendingZero = FuelCalculator.calculateCostSummary(entries: closedPlusZeroPartial)
+        XCTAssertEqual(pendingZero.totalSpend, 75)
+        XCTAssertEqual(pendingZero.validDistance, 100, accuracy: 1e-9)
+        XCTAssertEqual(pendingZero.costPerDistance, dec("0.20"))
+        XCTAssertEqual(pendingZero.exactCostPerDistance, dec("0.20"))
+
+        // Closing that zero-distance partial with a same-odometer full fill attributes both to the 100-mile span.
+        let closedAtSameStop = FuelCalculator.calculateCostSummary(
+            entries: closedPlusZeroPartial + [stop(1, 1_100, 5, full: true, created: 1.2)]
+        )
+        XCTAssertEqual(closedAtSameStop.totalSpend, 80)
+        XCTAssertEqual(closedAtSameStop.validDistance, 100, accuracy: 1e-9)
+        XCTAssertEqual(closedAtSameStop.costPerDistance, dec("0.40"))
+        XCTAssertEqual(closedAtSameStop.exactCostPerDistance, dec("0.40"))
+
+        // Multiple zero-distance partials at an intermediate stop accumulate cleanly into the closing full fill.
+        let intermediateZeroPartials = FuelCalculator.calculateCostSummary(entries: [
+            stop(0, 1_000, 40, full: true, created: 0),
+            stop(1, 1_050, 10, full: false, created: 1),
+            stop(1, 1_050, 8, full: false, created: 1.1),
+            stop(2, 1_100, 12, full: true, created: 2),
+        ])
+        XCTAssertEqual(intermediateZeroPartials.totalSpend, 70)
+        XCTAssertEqual(intermediateZeroPartials.validDistance, 100, accuracy: 1e-9)
+        XCTAssertEqual(intermediateZeroPartials.costPerDistance, dec("0.30"))
+        XCTAssertEqual(intermediateZeroPartials.exactCostPerDistance, dec("0.30"))
+
+        // Zero-distance partial + zero-distance full at an unmeasured baseline remain baseline-only.
+        let baselineZeroSplit = FuelCalculator.calculateCostSummary(entries: [
+            stop(0, 1_000, 40, full: true, created: 0),
+            stop(0, 1_000, 7, full: false, created: 0.1),
+            stop(0, 1_000, 5, full: true, created: 0.2),
+            stop(1, 1_100, 20, full: true, created: 1),
+        ])
+        XCTAssertEqual(baselineZeroSplit.totalSpend, 72)
+        XCTAssertEqual(baselineZeroSplit.validDistance, 100, accuracy: 1e-9)
+        XCTAssertEqual(baselineZeroSplit.costPerDistance, dec("0.20"))
+        XCTAssertEqual(baselineZeroSplit.exactCostPerDistance, dec("0.20"))
+    }
+
     func testFullyTiedFillsIgnoreInputOrder() {
         let tied = [(2.0, 10, false), (5.0, 20, true), (3.0, 30, false)].map { quantity, cost, full in
             FuelFillEntry(date: day(1), odometer: 1_100, quantity: quantity, totalCost: Decimal(cost), isFull: full)
@@ -1019,5 +1167,234 @@ final class TrendSegmentationTests: XCTestCase {
         XCTAssertLessThan(combinedEval.efficiencyPoints[0].chainSegmentID, combinedEval.efficiencyPoints[1].chainSegmentID)
         // Only postBaselineFull ($36 over 300 mi = $0.12) counts in the new segment; unanchored partials never leak in.
         XCTAssertEqual(combinedEval.costPoints.map(\.value), [dec("0.11"), dec("0.12")])
+    }
+
+    func testPartialThenInvalidQuantityAdvancesSegmentWithoutClearingPendingCost() throws {
+        // Regression test for P3-A: partial -> .invalidQuantity -> full must advance chainSegmentID
+        // without wiping the pending partial cost.
+        let invalidRow = snapshot(3, 1_500, 0, cost: 99)
+        let entries = [
+            snapshot(0, 1_000, 10, cost: dec("35.00")),
+            snapshot(1, 1_300, 10, cost: dec("36.00")),
+            snapshot(2, 1_450, 4, cost: dec("14.00"), full: false),
+            invalidRow,
+            snapshot(4, 1_600, 6, cost: dec("22.00"), full: true),
+        ]
+        let evaluated = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: entries)
+        XCTAssertEqual(evaluated.fuelNotesByID[invalidRow.recordID], .invalidQuantity)
+        XCTAssertEqual(evaluated.efficiencyPoints.count, 2)
+        XCTAssertEqual(evaluated.costPoints.count, 2)
+        XCTAssertEqual(evaluated.efficiencyPoints.map(\.chainSegmentID), [0, 1])
+        XCTAssertEqual(evaluated.costPoints.map(\.chainSegmentID), [0, 1])
+        XCTAssertEqual(try XCTUnwrap(evaluated.efficiencyPoints.last?.value), 30.0, accuracy: 1e-9)
+        // ($14 + $22) / 300 = $0.12/mi (not $22 / 300 = $0.0733/mi).
+        XCTAssertEqual(evaluated.costPoints.map(\.value), [dec("0.12"), dec("0.12")])
+        XCTAssertEqual(evaluated.exactCostPerDistance, dec("0.12"))
+        XCTAssertEqual(evaluated.costPerDistance, dec("0.12"))
+
+        // Also verify full -> .invalidQuantity -> zero-distance full preserves last closed span & segment IDs.
+        let day5 = day(5)
+        let closedAt1300 = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: day5, odometer: 1_300, quantity: 10, totalCost: 30,
+            createdAt: day5, updatedAt: day5
+        )
+        let invalidAt1300 = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: day5, odometer: 1_300, quantity: -1, totalCost: 80,
+            createdAt: day5.addingTimeInterval(30), updatedAt: day5
+        )
+        let topUpAt1300 = FuelEntrySnapshot(
+            recordID: UUID(), vehicleID: carID, date: day5, odometer: 1_300, quantity: 2, totalCost: 6,
+            createdAt: day5.addingTimeInterval(60), updatedAt: day5
+        )
+        let zeroAfterInvalid = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: [
+            snapshot(0, 1_000, 10, cost: 35),
+            closedAt1300,
+            invalidAt1300,
+            topUpAt1300,
+            snapshot(6, 1_600, 10, cost: 36),
+        ])
+        XCTAssertEqual(zeroAfterInvalid.efficiencyPoints.map(\.chainSegmentID), [0, 1])
+        XCTAssertEqual(zeroAfterInvalid.costPoints.map(\.chainSegmentID), [0, 1])
+        XCTAssertEqual(zeroAfterInvalid.costPoints.map(\.value), [dec("0.12"), dec("0.12")])
+        XCTAssertEqual(zeroAfterInvalid.exactCostPerDistance, dec("0.12"))
+    }
+
+    func testTrailingPartialAndZeroDistanceStopsKeepTrendAverageAlignedWithChartPoints() {
+        // Two $0.12/mi spans + $28 partial 100 mi later: chart plots [0.12, 0.12] and average stays 0.12 (not 0.14).
+        let trailingEval = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: [
+            snapshot(0, 1_000, 10, cost: dec("36.00")),
+            snapshot(1, 1_300, 10, cost: dec("36.00")),
+            snapshot(2, 1_600, 10, cost: dec("36.00")),
+            snapshot(3, 1_700, 7, cost: dec("28.00"), full: false),
+        ])
+        XCTAssertEqual(trailingEval.costPoints.map(\.value), [dec("0.12"), dec("0.12")])
+        XCTAssertEqual(trailingEval.validDistance, 600, accuracy: 1e-9)
+        XCTAssertEqual(trailingEval.costPerDistance, dec("0.12"))
+        XCTAssertEqual(trailingEval.exactCostPerDistance, dec("0.12"))
+        XCTAssertEqual(trailingEval.energySpend, dec("136.00"))
+
+        // Split baseline stop ($40 full + $7 partial at 1,000) followed by $10 partial + $20 full at 1,100.
+        let t0 = day(0)
+        let t1 = day(1)
+        let splitBaselineEval = TrendSeriesBuilder.evaluate(preset: .usMPG, fuel: [
+            FuelEntrySnapshot(
+                recordID: UUID(), vehicleID: carID, date: t0, odometer: 1_000, quantity: 10, totalCost: 40,
+                isFull: true, createdAt: t0, updatedAt: t0
+            ),
+            FuelEntrySnapshot(
+                recordID: UUID(), vehicleID: carID, date: t0, odometer: 1_000, quantity: 2, totalCost: 7,
+                isFull: false, createdAt: t0.addingTimeInterval(60), updatedAt: t0
+            ),
+            FuelEntrySnapshot(
+                recordID: UUID(), vehicleID: carID, date: t1, odometer: 1_100, quantity: 3, totalCost: 10,
+                isFull: false, createdAt: t1, updatedAt: t1
+            ),
+            FuelEntrySnapshot(
+                recordID: UUID(), vehicleID: carID, date: t1, odometer: 1_100, quantity: 5, totalCost: 20,
+                isFull: true, createdAt: t1.addingTimeInterval(60), updatedAt: t1
+            ),
+        ])
+        XCTAssertEqual(splitBaselineEval.costPoints.map(\.value), [dec("0.30")])
+        XCTAssertEqual(splitBaselineEval.exactCostPerDistance, dec("0.30"))
+        XCTAssertEqual(splitBaselineEval.costPerDistance, dec("0.30"))
+    }
+
+    func testPropertyFuelWeightedAverageCostPerDistanceAlwaysLiesWithinChartPointBounds() throws {
+        // Deterministic SplitMix64 generator exercising 500 histories with partial fills, trailing partials,
+        // zero-distance stops, missed fills, approved/unapproved rollbacks, invalid rows, and shuffled order.
+        struct SplitMix64 {
+            var state: UInt64
+
+            mutating func next() -> UInt64 {
+                state &+= 0x9e37_79b9_7f4a_7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+                z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+                return z ^ (z >> 31)
+            }
+
+            mutating func int(in range: ClosedRange<Int>) -> Int {
+                let span = UInt64(range.upperBound - range.lowerBound + 1)
+                return range.lowerBound + Int(next() % span)
+            }
+
+            mutating func chance(_ percent: Int) -> Bool {
+                int(in: 1...100) <= percent
+            }
+        }
+
+        var rng = SplitMix64(state: 0x676c_6f76_6562_6f6f)
+        var nonEmptyChartTrials = 0
+        var partialTrialsWithPoints = 0
+        var trailingPartialTrialsWithPoints = 0
+        var zeroDistanceTrialsWithPoints = 0
+
+        for trial in 0..<500 {
+            let count = rng.int(in: 1...24)
+            var currentOdoTenths = rng.int(in: 0...500_000)
+            var currentDay = 0.0
+            var entries: [FuelEntrySnapshot] = []
+            entries.reserveCapacity(count)
+
+            var hasPartial = false
+            var hasZeroDistance = false
+
+            for stepIndex in 0..<count {
+                let isRollback = stepIndex > 0 && rng.chance(10)
+                let isZeroStep = !isRollback && stepIndex > 0 && rng.chance(18)
+                if isRollback {
+                    let drop = rng.int(in: 1...max(1, min(currentOdoTenths, 50_000)))
+                    currentOdoTenths = max(0, currentOdoTenths - drop)
+                } else if !isZeroStep {
+                    currentOdoTenths += rng.int(in: 1...4_500)
+                } else {
+                    hasZeroDistance = true
+                }
+
+                if !isZeroStep || rng.chance(50) {
+                    currentDay += Double(rng.int(in: 0...14))
+                }
+                let stamp = day(currentDay).addingTimeInterval(Double(stepIndex) * 30)
+
+                let isInvalid = rng.chance(8)
+                let quantity = isInvalid
+                    ? (rng.chance(50) ? 0.0 : -Double(rng.int(in: 1...50)) / 10.0)
+                    : Double(rng.int(in: 5...200)) / 10.0
+                let isFull = !rng.chance(38)
+                if !isFull && !isInvalid { hasPartial = true }
+                let missed = rng.chance(12)
+                let rollbackApproved = rng.chance(55)
+                let cents = rng.chance(6) ? 0 : rng.int(in: 50...12_500)
+                let cost = Decimal(cents) / Decimal(100)
+
+                entries.append(FuelEntrySnapshot(
+                    recordID: UUID(),
+                    vehicleID: carID,
+                    date: stamp,
+                    odometer: Double(currentOdoTenths) / 10.0,
+                    quantity: quantity,
+                    totalCost: cost,
+                    isFull: isFull,
+                    missedPrevious: missed,
+                    rollbackApproved: rollbackApproved,
+                    createdAt: stamp,
+                    updatedAt: stamp
+                ))
+            }
+
+            let endsWithValidPartial = entries.last { $0.quantity > 0 }.map { !$0.isFull && !$0.missedPrevious } ?? false
+
+            // Shuffle input order deterministically to verify canonical-sort invariance too.
+            var shuffled = entries
+            if shuffled.count > 1 {
+                for idx in stride(from: shuffled.count - 1, through: 1, by: -1) {
+                    let swapIdx = rng.int(in: 0...idx)
+                    shuffled.swapAt(idx, swapIdx)
+                }
+            }
+
+            let preset: UnitPreset = trial.isMultiple(of: 2) ? .usMPG : .metricLPer100km
+            let evaluated = TrendSeriesBuilder.evaluate(preset: preset, fuel: shuffled)
+            let directCost = FuelCalculator.calculateCostSummary(entries: shuffled.map {
+                FuelFillEntry(
+                    id: $0.recordID, date: $0.date, odometer: $0.odometer,
+                    quantity: preset.quantityInEfficiencyUnit($0.quantity), totalCost: $0.totalCost,
+                    isFull: $0.isFull, missedPrevious: $0.missedPrevious, rollbackApproved: $0.rollbackApproved,
+                    createdAt: $0.createdAt
+                )
+            })
+
+            XCTAssertEqual(evaluated.validDistance, directCost.validDistance, accuracy: 1e-9, "trial \(trial)")
+            XCTAssertEqual(evaluated.costPoints.isEmpty, evaluated.exactCostPerDistance == nil, "trial \(trial)")
+            XCTAssertEqual(evaluated.costPoints.isEmpty, evaluated.costPerDistance == nil, "trial \(trial)")
+
+            guard !evaluated.costPoints.isEmpty else { continue }
+            nonEmptyChartTrials += 1
+            if hasPartial { partialTrialsWithPoints += 1 }
+            if endsWithValidPartial { trailingPartialTrialsWithPoints += 1 }
+            if hasZeroDistance { zeroDistanceTrialsWithPoints += 1 }
+
+            let plotted = evaluated.costPoints.map(\.value)
+            let minPoint = try XCTUnwrap(plotted.min(), "trial \(trial)")
+            let maxPoint = try XCTUnwrap(plotted.max(), "trial \(trial)")
+            let exactAvg = try XCTUnwrap(evaluated.exactCostPerDistance, "trial \(trial)")
+            let displayAvg = try XCTUnwrap(evaluated.costPerDistance, "trial \(trial)")
+
+            XCTAssertGreaterThanOrEqual(
+                exactAvg, minPoint, "trial \(trial): exactAvg \(exactAvg) < minPoint \(minPoint)"
+            )
+            XCTAssertLessThanOrEqual(
+                exactAvg, maxPoint, "trial \(trial): exactAvg \(exactAvg) > maxPoint \(maxPoint)"
+            )
+            XCTAssertEqual(exactAvg, directCost.exactCostPerDistance, "trial \(trial)")
+            XCTAssertEqual(displayAvg, directCost.costPerDistance, "trial \(trial)")
+            let roundingDelta = displayAvg >= exactAvg ? (displayAvg - exactAvg) : (exactAvg - displayAvg)
+            XCTAssertLessThanOrEqual(roundingDelta, dec("0.005"), "trial \(trial)")
+        }
+
+        XCTAssertGreaterThan(nonEmptyChartTrials, 300)
+        XCTAssertGreaterThan(partialTrialsWithPoints, 200)
+        XCTAssertGreaterThan(trailingPartialTrialsWithPoints, 50)
+        XCTAssertGreaterThan(zeroDistanceTrialsWithPoints, 150)
     }
 }

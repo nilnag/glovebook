@@ -55,7 +55,11 @@ struct RuleEditorSheet: View {
                 Section {
                     TextField("Name, such as Oil & filter", text: $title, axis: .vertical)
                     Stepper(value: $months, in: 0...MaintenanceReminderEvaluator.maximumIntervalMonths) {
-                        LabeledContent("Every", value: months == 0 ? String(localized: "No time limit") : String(localized: "\(months) months"))
+                        LabeledContent("Every") {
+                            Text(months == 0 ? String(localized: "No time limit") : String(localized: "\(months) months"))
+                                .monospacedDigit()
+                                .foregroundStyle(GarageTheme.muted)
+                        }
                     }
                     NumberRow("Or every", text: $distance.text, unit: unit)
                 } header: {

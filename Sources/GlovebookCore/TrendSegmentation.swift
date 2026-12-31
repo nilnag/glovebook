@@ -65,12 +65,16 @@ public enum TrendSeriesBuilder: Sendable {
         var bevNotesByID: [UUID: BEVSessionNote] = [:]
         var efficiencyByID: [UUID: SegmentedEntryEfficiency] = [:]
 
-        func breakSegment() {
+        func advanceSegment() {
             if hasStartedChain {
                 segmentID += 1
             }
             hasStartedChain = true
-            costs.restart(segmentID: segmentID)
+        }
+
+        func breakSegment(baselineOdometer: Double? = nil) {
+            advanceSegment()
+            costs.restart(segmentID: segmentID, baselineOdometer: baselineOdometer)
         }
 
         if let system = preset.fuelUnitSystem {
@@ -88,8 +92,14 @@ public enum TrendSeriesBuilder: Sendable {
                 guard let entry = byID[result.entryID] else { continue }
                 if let note = result.note { fuelNotesByID[entry.recordID] = note }
                 switch result.note {
-                case .initialBaseline, .missedBreak, .odometerRollback, .invalidQuantity:
-                    breakSegment()
+                case .initialBaseline:
+                    breakSegment(baselineOdometer: entry.odometer)
+                case .missedBreak:
+                    breakSegment(baselineOdometer: entry.isFull ? entry.odometer : nil)
+                case .odometerRollback:
+                    breakSegment(baselineOdometer: (entry.rollbackApproved && entry.isFull) ? entry.odometer : nil)
+                case .invalidQuantity:
+                    advanceSegment()
                 case .partialPending:
                     hasStartedChain = true
                     costs.accumulate(entry)
@@ -181,23 +191,31 @@ public enum TrendSeriesBuilder: Sendable {
     /// Turns each measured stretch into one cost per distance. Partial fills count toward the next full one.
     private struct CostSpans {
         private var pending: Decimal = 0
+        private var baselineOdometer: Double?
         private var currentSegmentID: Int = 0
         private var last: (entry: FuelEntrySnapshot, cost: Decimal, distance: Double, segmentID: Int)?
         private(set) var points: [SegmentedCostPoint] = []
 
-        mutating func restart(segmentID: Int) {
+        private static func cleanCost(_ cost: Decimal) -> Decimal {
+            UnitConversions.isFiniteNonNegative(cost) ? cost : 0
+        }
+
+        mutating func restart(segmentID: Int, baselineOdometer: Double? = nil) {
             pending = 0
+            self.baselineOdometer = baselineOdometer
             last = nil
             currentSegmentID = segmentID
         }
 
         mutating func accumulate(_ entry: FuelEntrySnapshot) {
-            pending += entry.totalCost
+            guard let baseline = baselineOdometer, entry.odometer > baseline || last != nil else { return }
+            pending += Self.cleanCost(entry.totalCost)
         }
 
         mutating func close(_ entry: FuelEntrySnapshot, distance: Double, segmentID: Int) {
             currentSegmentID = segmentID
-            last = (entry, pending + entry.totalCost, distance, segmentID)
+            baselineOdometer = entry.odometer
+            last = (entry, pending + Self.cleanCost(entry.totalCost), distance, segmentID)
             pending = 0
             if let point = lastPoint { points.append(point) }
         }
@@ -208,7 +226,7 @@ public enum TrendSeriesBuilder: Sendable {
                 pending = 0
                 return
             }
-            last?.cost += pending + entry.totalCost
+            last?.cost += pending + Self.cleanCost(entry.totalCost)
             pending = 0
             if let point = lastPoint, points.last?.id == point.id {
                 points[points.count - 1] = point
@@ -216,10 +234,8 @@ public enum TrendSeriesBuilder: Sendable {
         }
 
         private var lastPoint: SegmentedCostPoint? {
-            // Shortest decimal text, so binary noise never reaches the currency math.
             guard let last,
-                  let distance = Decimal(string: last.distance.description, locale: Locale(identifier: "en_US_POSIX")),
-                  let value = UnitConversions.calculateCostPerDistance(totalCost: last.cost, distance: distance, scale: 4)
+                  let value = UnitConversions.costPerDistance(totalCost: last.cost, odometerSpan: last.distance, scale: 4)
             else { return nil }
             return SegmentedCostPoint(
                 id: last.entry.recordID, date: last.entry.date, value: value, chainSegmentID: last.segmentID

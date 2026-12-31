@@ -137,7 +137,11 @@ struct SettingsTrustView: View {
     ) -> some View {
         let amount = text(value.wrappedValue)
         return Stepper(value: value, in: range, step: step) {
-            LabeledContent(title) { Text(amount).monospacedDigit() }
+            LabeledContent(title) {
+                Text(amount)
+                    .monospacedDigit()
+                    .foregroundStyle(GarageTheme.muted)
+            }
         }
         .accessibilityValue(amount)
     }
@@ -331,12 +335,25 @@ struct RestorePreviewSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Saved", value: preview.exportedAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Vehicles") { Text("\(preview.vehicleCount)").monospacedDigit() }
-                    LabeledContent("Fill-ups and charges") { Text("\(preview.fuelEntryCount)").monospacedDigit() }
-                    LabeledContent("Services") { Text("\(preview.serviceEntryCount)").monospacedDigit() }
-                    LabeledContent("Reminders") { Text("\(preview.maintenanceRuleCount)").monospacedDigit() }
-                    LabeledContent("Receipts") { Text("\(preview.receiptCount)").monospacedDigit() }
+                    LabeledContent("Saved") {
+                        Text(preview.exportedAt.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(GarageTheme.muted)
+                    }
+                    LabeledContent("Vehicles") {
+                        Text("\(preview.vehicleCount)").monospacedDigit().foregroundStyle(GarageTheme.muted)
+                    }
+                    LabeledContent("Fill-ups and charges") {
+                        Text("\(preview.fuelEntryCount)").monospacedDigit().foregroundStyle(GarageTheme.muted)
+                    }
+                    LabeledContent("Services") {
+                        Text("\(preview.serviceEntryCount)").monospacedDigit().foregroundStyle(GarageTheme.muted)
+                    }
+                    LabeledContent("Reminders") {
+                        Text("\(preview.maintenanceRuleCount)").monospacedDigit().foregroundStyle(GarageTheme.muted)
+                    }
+                    LabeledContent("Receipts") {
+                        Text("\(preview.receiptCount)").monospacedDigit().foregroundStyle(GarageTheme.muted)
+                    }
                 } header: {
                     Text("Backup Contents")
                         .foregroundStyle(GarageTheme.muted)

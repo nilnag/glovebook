@@ -101,6 +101,13 @@ struct TrendCharts: View {
         )
         .chartForegroundStyleScale(domain: kinds, range: kinds.map { _ in GarageTheme.chartEnergy })
         .chartLegend(vehicle.isBEV ? .visible : .hidden)
+        .chartYAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
+                AxisGridLine()
+                AxisValueLabel()
+                    .foregroundStyle(GarageTheme.muted)
+            }
+        }
         .chartXSelection(value: $selectedEfficiencyDate)
         .timeAxes(from: stats.points.first?.date, to: stats.points.last?.date)
         .frame(height: vehicle.isBEV ? 190 : 160)
@@ -149,8 +156,10 @@ struct TrendCharts: View {
                     if let amount = value.as(Double.self) {
                         Text(Display.costPerDistance(Decimal(amount), currencyCode: model.currencyCode))
                             .monospacedDigit()
+                            .foregroundStyle(GarageTheme.muted)
                     }
                 }
+                .foregroundStyle(GarageTheme.muted)
             }
         }
         .chartXSelection(value: $selectedCostDate)
@@ -237,7 +246,13 @@ struct TrendCharts: View {
             .accessibilityValue(model.money(row.energy))
             .accessibilityHidden(row.energy == 0)
             BarMark(
-                xStart: .value("Spend", Self.plotted(row.energy) + (row.energy > 0 && row.service > 0 ? longest * 0.02 : 0)),
+                xStart: .value(
+                    "Spend",
+                    Self.plotted(row.energy)
+                        + (row.energy > 0 && row.service > 0
+                            ? min(longest * 0.02, Self.plotted(row.service) * 0.5)
+                            : 0)
+                ),
                 xEnd: .value("Spend", Self.plotted(row.total)), y: .value("Name", row.label), height: .fixed(10)
             )
             .cornerRadius(3)
@@ -280,6 +295,7 @@ extension View {
                 AxisMarks(values: .automatic(desiredCount: 4)) {
                     AxisGridLine()
                     AxisValueLabel(format: format)
+                        .foregroundStyle(GarageTheme.muted)
                 }
             }
     }
